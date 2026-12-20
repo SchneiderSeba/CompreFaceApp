@@ -177,6 +177,43 @@ paths:
       responses:
         '201': { description: Empleado creado }
         '409': { description: Empleado duplicado }
+  /api/admin/reports:
+    get:
+      summary: Resumen, gráfico diario y detalle de asistencia en la misma instantánea
+      security: [{ cookieAuth: [] }]
+      parameters: &attendance-filters
+        - { name: employeeId, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: period, in: query, schema: { enum: [day, week, month, range], default: week } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: asOf, in: query, schema: { type: string, format: date-time }, description: Corte UTC exclusivo con milisegundos. }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200': { description: Reporte con zona IANA y límites, y detalle paginado }
+        '400': { description: Filtros inválidos; un rango requiere ambas fechas y permite hasta 366 días }
+  /api/admin/check-ins:
+    get:
+      summary: Detalle paginado con los mismos filtros y zona del reporte
+      security: [{ cookieAuth: [] }]
+      parameters: *attendance-filters
+      responses:
+        '200': { description: Marcaciones de la página y total del alcance }
+        '400': { description: Filtros inválidos }
+  /api/admin/reports/daily.csv:
+    get:
+      summary: Exportar todas las marcaciones del alcance; ignora la página visible
+      security: [{ cookieAuth: [] }]
+      parameters: *attendance-filters
+      responses:
+        '200':
+          description: CSV completo con fecha UTC, fecha local, zona y método
+          headers:
+            X-Report-Row-Count:
+              schema: { type: integer, minimum: 0 }
+              description: Filas verificadas, excluyendo el encabezado
+        '400': { description: Filtros inválidos }
+        '429': { description: Ya hay exportaciones en curso }
   /api/admin/employees/import:
     post:
       summary: Importar empleados desde CSV UTF-8 acotado

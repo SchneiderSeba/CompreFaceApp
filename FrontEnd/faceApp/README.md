@@ -103,3 +103,13 @@ puede descartar el envío; aparecerá como descartado para controlar capturas
 tardías. La ficha solo se vuelve a habilitar con un vínculo confirmado.
 En alta, reemplazo y marcación, reintentar conserva la clave de la misma acción.
 No es necesario volver a tomar una foto para reconciliar una operación pendiente.
+
+### Administración → Reportes
+
+Aplicá **Hoy**, **Últimos 7 días**, **Últimos 30 días** o un rango personalizado;
+el filtro de empleado es opcional. Aplicar vuelve a la primera página y fija
+el corte que usan el detalle y el CSV. El panel muestra la zona, fechas y hora
+de referencia de la sede. **Descargar CSV completo** incluye todas las filas
+del período, no solo las de la página visible. Las etiquetas «primer ingreso
+después de hora» y «sin marcación» son descriptivas; no representan turnos,
+tardanzas justificadas o ausencias.

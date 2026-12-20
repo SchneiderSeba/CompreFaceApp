@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, API_URL, fileAsDataURL, isApiError } from '../api';
 import { KioskAdmin } from './KioskAdmin';
 import { ManualCheckIn } from './ManualCheckIn';
+import { AttendanceReports } from './AttendanceReports';
 import { AddManually } from './AddManually';
-import type { AuthUser, DashboardStats, Employee, FaceDiagnostic, FaceOperation, CheckInPage } from '../types';
+import type { AuthUser, Employee, FaceDiagnostic, FaceOperation } from '../types';
 import './AdminDashboard.css';
 
 interface AdminDashboardProps {
@@ -34,7 +35,6 @@ export function AdminDashboard({
   onUnauthorized
 }: AdminDashboardProps) {
   const [employees, setEmployees] = useState<Employee[]>([]);
-  const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
@@ -53,8 +53,6 @@ export function AdminDashboard({
   const [diagnosticSubject, setDiagnosticSubject] = useState('');
   const [diagnosticEmployeeId, setDiagnosticEmployeeId] = useState<number | null>(null);
   const [diagnosticSaving, setDiagnosticSaving] = useState(false);
-  const [checkIns, setCheckIns] = useState<CheckInPage>({ page: 1, pageSize: 20, total: 0, items: [] });
-  const [reportFilters, setReportFilters] = useState({ from: '', to: '', employeeId: '', period: 'week', page: '1' });
   const [employeeSearch, setEmployeeSearch] = useState('');
   const [employeeStatus, setEmployeeStatus] = useState('all');
   const [importResult, setImportResult] = useState<{
@@ -79,24 +77,23 @@ export function AdminDashboard({
   const loadDashboard = useCallback(async () => {
     setError(null);
     try {
-      const params = Object.fromEntries(Object.entries(reportFilters).filter(([, value]) => value));
-      const [employeeResponse, statsResponse, diagnosticsResponse, checkInResponse] = await Promise.all([
+      const [employeeResponse, diagnosticsResponse] = await Promise.all([
         api.get<{ employees: Employee[] }>(`${API_URL}/api/employees`, { withCredentials: true }),
-        api.get<DashboardStats>(`${API_URL}/api/admin/reports`, { params, withCredentials: true }),
-        api.get<{ diagnostics: FaceDiagnostic[]; operations: FaceOperation[] }>(`${API_URL}/api/admin/face-diagnostics`, { withCredentials: true }),
-        api.get<CheckInPage>(`${API_URL}/api/admin/check-ins`, { params, withCredentials: true })
+        section === 'employees'
+          ? api.get<{ diagnostics: FaceDiagnostic[]; operations: FaceOperation[] }>(`${API_URL}/api/admin/face-diagnostics`, { withCredentials: true })
+          : Promise.resolve(null),
       ]);
       setEmployees(employeeResponse.data.employees);
-      setStats(statsResponse.data);
-      setDiagnostics(diagnosticsResponse.data.diagnostics);
-      setOperations(diagnosticsResponse.data.operations ?? []);
-      setCheckIns(checkInResponse.data);
+      if (diagnosticsResponse) {
+        setDiagnostics(diagnosticsResponse.data.diagnostics);
+        setOperations(diagnosticsResponse.data.operations ?? []);
+      }
     } catch (unknownError) {
       setError(handleError(unknownError));
     } finally {
       setLoading(false);
     }
-  }, [handleError, reportFilters]);
+  }, [handleError, section]);
 
   useEffect(() => {
     void loadDashboard();
@@ -287,15 +284,6 @@ export function AdminDashboard({
     finally { faceBusy.current = false; setSaving(false); }
   };
 
-  const maxDaily = useMemo(
-    () => Math.max(1, ...(stats?.dailyCheckIns.map((item) => item.count) || [1])),
-    [stats]
-  );
-  const maxEmployee = useMemo(
-    () => Math.max(1, ...(stats?.employeeActivity.map((item) => item.count) || [1])),
-    [stats]
-  );
-
   return (
     <div className="admin-layout">
       <aside className="admin-sidebar">
@@ -308,7 +296,7 @@ export function AdminDashboard({
             className={section === 'charts' ? 'active' : ''}
             onClick={() => onNavigate('/admin/charts')}
           >
-            <span>▥</span> Charts
+            <span>▥</span> Reportes
           </button>
           <button
             className={section === 'employees' ? 'active' : ''}
@@ -330,7 +318,7 @@ export function AdminDashboard({
         <header className="admin-topbar">
           <div>
             <p className="app-kicker">Panel protegido</p>
-            <h2>{section === 'charts' ? 'Resumen de actividad' : section === 'employees' ? 'Gestión de empleados' : 'Terminales de asistencia'}</h2>
+            <h2>{section === 'charts' ? 'Reportes de asistencia' : section === 'employees' ? 'Gestión de empleados' : 'Terminales de asistencia'}</h2>
           </div>
           <div className="admin-identity">
             <span>{user.displayName.charAt(0).toUpperCase()}</span>
@@ -343,80 +331,8 @@ export function AdminDashboard({
         {section !== 'kiosks' && loading && <div className="admin-state">Cargando información…</div>}
         {section !== 'kiosks' && error && <div className="admin-state admin-state--error">{error}</div>}
 
-        {!loading && !error && section === 'charts' && stats && (
-          <div className="admin-content">
-            <section className="dashboard-panel report-filters" aria-label="Filtros de reportes">
-              <div className="panel-heading"><div><p className="app-kicker">Reportes</p><h3>Período y empleado</h3></div><button className="secondary-action" onClick={() => window.open(`${API_URL}/api/admin/reports/daily.csv?${new URLSearchParams(Object.fromEntries(Object.entries(reportFilters).filter(([, value]) => value)))}`, '_blank')}>Descargar CSV</button></div>
-              <div className="filter-row">
-                <label>Desde<input type="date" value={reportFilters.from} onChange={(event) => setReportFilters((current) => ({ ...current, from: event.target.value }))} /></label>
-                <label>Hasta<input type="date" value={reportFilters.to} onChange={(event) => setReportFilters((current) => ({ ...current, to: event.target.value }))} /></label>
-                <label>Empleado<select value={reportFilters.employeeId} onChange={(event) => setReportFilters((current) => ({ ...current, employeeId: event.target.value }))}><option value="">Todos</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.displayName}</option>)}</select></label>
-                <label>Vista<select value={reportFilters.period} onChange={(event) => setReportFilters((current) => ({ ...current, period: event.target.value }))}><option value="day">Día</option><option value="week">Semana</option><option value="month">Mes</option><option value="range">Rango</option></select></label>
-              </div>
-            </section>
-            <section className="stat-grid" aria-label="Resumen">
-              <article><span>Empleados</span><strong>{stats.totals.employees}</strong><small>registrados</small></article>
-              <article><span>Check-ins hoy</span><strong>{stats.totals.todayCheckIns}</strong><small>{stats.totals.todayEmployees} empleados</small></article>
-              <article><span>Check-ins totales</span><strong>{stats.totals.checkIns}</strong><small>histórico</small></article>
-              <article><span>Primeros ingresos</span><strong>{stats.report?.firstEntries ?? 0}</strong><small>en el período</small></article>
-              <article><span>Ingresos tardíos</span><strong>{stats.report?.lateCheckIns ?? 0}</strong><small>después de las 09:00</small></article>
-              <article><span>Activos / ausentes</span><strong>{stats.report?.activeEmployees ?? 0} / {stats.report?.absences ?? 0}</strong><small>en el período</small></article>
-            </section>
-
-            <section className="dashboard-grid">
-              <article className="dashboard-panel">
-                <div className="panel-heading"><div><p className="app-kicker">Últimos 7 días</p><h3>Ingresos por día</h3></div></div>
-                <div className="daily-chart" aria-label="Gráfico de ingresos diarios">
-                    {(stats.report?.chart ?? stats.dailyCheckIns).map((item) => (
-                    <div className="daily-column" key={item.day}>
-                      <span className="daily-value">{item.count}</span>
-                      <div><i style={{ height: `${Math.max(4, (item.count / maxDaily) * 100)}%` }} /></div>
-                      <small>{new Date(`${item.day}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short' })}</small>
-                    </div>
-                  ))}
-                </div>
-              </article>
-
-              <article className="dashboard-panel">
-                <div className="panel-heading"><div><p className="app-kicker">Comparativa</p><h3>Actividad por empleado</h3></div></div>
-                <div className="activity-chart">
-                  {stats.employeeActivity.length === 0 && <p className="admin-empty">No hay empleados registrados.</p>}
-                  {stats.employeeActivity.map((item) => (
-                    <button key={item.employeeId} onClick={() => {
-                      const employee = employees.find((entry) => entry.id === item.employeeId);
-                      if (employee) openEmployee(employee);
-                    }}>
-                      <span><strong>{item.displayName}</strong><small>{item.employeeCode}</small></span>
-                      <i><b style={{ width: `${(item.count / maxEmployee) * 100}%` }} /></i>
-                      <em>{item.count}</em>
-                    </button>
-                  ))}
-                </div>
-              </article>
-            </section>
-
-            <section className="dashboard-panel recent-panel">
-              <div className="panel-heading"><div><p className="app-kicker">En tiempo real</p><h3>Últimos check-ins</h3></div></div>
-              {stats.recentCheckIns.length === 0 ? <p className="admin-empty">Todavía no hay check-ins.</p> : (
-                <div className="recent-list">
-                  {stats.recentCheckIns.map((item) => (
-                    <div key={item.id}>
-                      <span className="employee-avatar">{item.displayName.charAt(0).toUpperCase()}</span>
-                      <span><strong>{item.displayName}</strong><small>{item.employeeCode}</small></span>
-                      <time>{formatDateTime(item.checkedInAt)}</time>
-                      <b>{item.similarity == null ? '—' : `${(item.similarity * 100).toFixed(1)}%`}</b>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-            <section className="dashboard-panel recent-panel">
-              <div className="panel-heading"><div><p className="app-kicker">Historial paginado</p><h3>Detalle de check-ins</h3></div><span>{checkIns.total} registros</span></div>
-              {checkIns.items.length === 0 ? <p className="admin-empty">No hay registros para los filtros seleccionados.</p> : <div className="recent-list">{checkIns.items.map((item) => <div key={item.id}><span className="employee-avatar">{item.displayName.charAt(0).toUpperCase()}</span><span><strong>{item.displayName}</strong><small>{item.employeeCode} · {formatDateTime(item.checkedInAt)}</small></span><b>{item.similarity == null ? '—' : `${(item.similarity * 100).toFixed(1)}%`}</b><small>{item.method === 'manual' ? 'Marcación manual' : item.method === 'face' ? 'Marcación facial' : 'Método no registrado'} · Detección: {item.detectionProbability == null ? '—' : `${(item.detectionProbability * 100).toFixed(1)}%`}</small></div>)}</div>}
-              <div className="modal-actions"><button className="secondary-action" disabled={checkIns.page <= 1} onClick={() => setReportFilters((current) => ({ ...current, page: String(checkIns.page - 1) }))}>Anterior</button><span>Página {checkIns.page}</span><button className="secondary-action" disabled={checkIns.page * checkIns.pageSize >= checkIns.total} onClick={() => setReportFilters((current) => ({ ...current, page: String(checkIns.page + 1) }))}>Siguiente</button></div>
-            </section>
-          </div>
-        )}
+        {!loading && !error && section === 'charts' &&
+          <AttendanceReports employees={employees} onEmployee={openEmployee} onUnauthorized={onUnauthorized} />}
 
         {!loading && !error && section === 'employees' && (
           <div className="admin-content">

@@ -24,9 +24,10 @@ export const createCheckIn = (...args) => Promise.resolve(database.createCheckIn
 export const findAttendanceCandidate = (...args) => Promise.resolve(database.findAttendanceCandidate(...args));
 export const recordVerifiedCheckIn = (...args) => Promise.resolve(database.recordVerifiedCheckIn(...args));
 export const createManualCheckIn = (...args) => Promise.resolve(database.createManualCheckIn(...args));
-export const getDashboardStats = (...args) => Promise.resolve(database.getDashboardStats(...args));
-export const getDashboardReport = (...args) => Promise.resolve(database.getDashboardReport ? database.getDashboardReport(...args) : database.getDashboardStats(...args));
-export const listCheckIns = (...args) => Promise.resolve(database.listCheckIns ? database.listCheckIns(...args) : { page: 1, pageSize: 20, total: 0, items: [] });
+export const getDashboardStats = (...args) => Promise.resolve(database.attendanceReports.summary(...args));
+export const getDashboardReport = getDashboardStats;
+export const listCheckIns = (...args) => Promise.resolve(database.attendanceReports.list(...args));
+export const exportCheckIns = (...args) => Promise.resolve(database.attendanceReports.export(...args));
 export const checkDatabaseConnection = database.checkDatabaseConnection
   ? (...args) => Promise.resolve(database.checkDatabaseConnection(...args))
   : async () => databaseDriver;

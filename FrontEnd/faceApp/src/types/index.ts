@@ -48,14 +48,7 @@ export interface FaceDiagnostic {
   synchronization: 'registered' | 'pending' | 'verified' | 'desynchronized'
 }
 
-export interface DashboardStats {
-  totals: {
-    employees: number
-    checkIns: number
-    todayCheckIns: number
-    todayEmployees: number
-  }
-  dailyCheckIns: Array<{ day: string; count: number }>
+export interface AttendanceReport {
   employeeActivity: Array<{
     employeeId: number
     displayName: string
@@ -63,23 +56,18 @@ export interface DashboardStats {
     count: number
     lastCheckInAt: string | null
   }>
-  recentCheckIns: Array<{
-    id: number
-    checkedInAt: string
-    similarity: number | null
-    employeeId: number
-    displayName: string
-    employeeCode: string
-  }>
-  report?: {
+  report: {
     firstEntries: number
     lateCheckIns: number
-    activeEmployees: number
-    absences: number
+    withCheckIn: number
+    withoutCheckIn: number
+    eligibleEmployees: number
     checkIns: number
-    period: { from: string | null; to: string | null; type?: string }
-    chart?: Array<{ day: string; count: number }>
+    workdayStart: string
+    period: { from: string; to: string; type: 'day' | 'week' | 'month' | 'range'; timeZone: string; asOf: string }
+    chart: Array<{ day: string; count: number }>
   }
+  checkIns: CheckInPage
 }
 
 export interface CheckInPage {

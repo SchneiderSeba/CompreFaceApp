@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { createReportStore } from './src/report-store.js';
+import { reportConfiguration } from './src/report-period.js';
 import { createFaceOperationStore, faceOperationSchema } from './src/face-operation-store.js';
 import { AppError } from './src/http-errors.js';
 import { createKioskStore } from './src/kiosk-store.js';
@@ -512,105 +514,38 @@ export function createCheckIn({ employeeId, similarity, detectionProbability }) 
   };
 }
 
-export function getDashboardStats() {
-  const totals = database.prepare(`
-    SELECT
-      (SELECT COUNT(*) FROM empleados) AS employees,
-      (SELECT COUNT(*) FROM check_ins) AS check_ins,
-      (SELECT COUNT(*) FROM check_ins WHERE date(checked_in_at) = date('now')) AS today_check_ins,
-      (SELECT COUNT(DISTINCT empleado_id) FROM check_ins WHERE date(checked_in_at) = date('now')) AS today_employees
-  `).get();
-
-  const dailyRows = database.prepare(`
-    SELECT date(checked_in_at) AS day, COUNT(*) AS count
-    FROM check_ins
-    WHERE date(checked_in_at) >= date('now', '-6 days')
-    GROUP BY date(checked_in_at)
-    ORDER BY day
-  `).all();
-  const dailyByDate = new Map(dailyRows.map((row) => [row.day, Number(row.count)]));
-  const dailyCheckIns = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date();
-    date.setUTCHours(0, 0, 0, 0);
-    date.setUTCDate(date.getUTCDate() - (6 - index));
-    const day = date.toISOString().slice(0, 10);
-    return { day, count: dailyByDate.get(day) || 0 };
-  });
-
-  const employeeActivity = database.prepare(`
-    SELECT
-      empleados.id,
-      empleados.nombre_completo AS display_name,
-      empleados.legajo AS employee_code,
-      COUNT(check_ins.id) AS count,
-      MAX(check_ins.checked_in_at) AS last_check_in_at
-    FROM empleados
-    LEFT JOIN check_ins ON check_ins.empleado_id = empleados.id
-    GROUP BY empleados.id
-    ORDER BY count DESC, empleados.nombre_completo COLLATE NOCASE
-  `).all().map((row) => ({
-    employeeId: row.id,
-    displayName: row.display_name,
-    employeeCode: row.employee_code,
-    count: Number(row.count),
-    lastCheckInAt: row.last_check_in_at || null
-  }));
-
-  const recentCheckIns = database.prepare(`
-    SELECT
-      check_ins.id,
-      check_ins.checked_in_at,
-      check_ins.similarity,
-      empleados.id AS employee_id,
-      empleados.nombre_completo AS display_name,
-      empleados.legajo AS employee_code
-    FROM check_ins
-    JOIN empleados ON empleados.id = check_ins.empleado_id
-    ORDER BY check_ins.checked_in_at DESC, check_ins.id DESC
-    LIMIT 10
-  `).all().map((row) => ({
-    id: row.id,
-    checkedInAt: row.checked_in_at,
-    similarity: row.similarity,
-    employeeId: row.employee_id,
-    displayName: row.display_name,
-    employeeCode: row.employee_code
-  }));
-
-  return {
-    totals: {
-      employees: Number(totals.employees),
-      checkIns: Number(totals.check_ins),
-      todayCheckIns: Number(totals.today_check_ins),
-      todayEmployees: Number(totals.today_employees)
-    },
-    dailyCheckIns,
-    employeeActivity,
-    recentCheckIns
-  };
-}
-
-export function listCheckIns({ from, to, employeeId, page = 1, pageSize = 20 } = {}) {
-  const conditions = [];
-  const params = [];
-  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) { conditions.push('date(check_ins.checked_in_at) >= date(?)'); params.push(from); }
-  if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) { conditions.push('date(check_ins.checked_in_at) <= date(?)'); params.push(to); }
-  if (Number.isInteger(employeeId) && employeeId > 0) { conditions.push('check_ins.empleado_id = ?'); params.push(employeeId); }
-  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const total = database.prepare(`SELECT COUNT(*) AS total FROM check_ins ${where}`).get(...params).total;
-  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
-  const safeSize = Math.min(100, Math.max(1, Number.parseInt(pageSize, 10) || 20));
-  const rows = database.prepare(`SELECT check_ins.id, check_ins.checked_in_at, check_ins.similarity, check_ins.detection_probability, check_ins.method, empleados.id AS employee_id, empleados.nombre_completo AS display_name, empleados.legajo AS employee_code FROM check_ins JOIN empleados ON empleados.id = check_ins.empleado_id ${where} ORDER BY check_ins.checked_in_at DESC, check_ins.id DESC LIMIT ? OFFSET ?`).all(...params, safeSize, (safePage - 1) * safeSize);
-  return { page: safePage, pageSize: safeSize, total: Number(total), items: rows.map((row) => ({ id: row.id, checkedInAt: row.checked_in_at, similarity: row.similarity, detectionProbability: row.detection_probability, method: row.method || null, employeeId: row.employee_id, displayName: row.display_name, employeeCode: row.employee_code })) };
-}
-
-export function getDashboardReport(filters = {}) {
-  const base = getDashboardStats();
-  const checkIns = listCheckIns({ ...filters, page: 1, pageSize: 100 });
-  const activeEmployees = new Set(checkIns.items.map((item) => item.employeeId)).size;
-  const lateCheckIns = checkIns.items.filter((item) => new Date(item.checkedInAt).getUTCHours() >= 9).length;
-  return { ...base, report: { firstEntries: activeEmployees, lateCheckIns, activeEmployees, absences: Math.max(0, base.totals.employees - activeEmployees), checkIns: checkIns.total, period: { from: filters.from || null, to: filters.to || null, type: filters.period || 'week' }, chart: base.dailyCheckIns } };
-}
+reportConfiguration();
+const reportFormatters = new Map();
+const localParts = (ms, timeZone) => {
+  if (!reportFormatters.has(timeZone)) {
+    reportFormatters.set(timeZone,new Intl.DateTimeFormat('en-GB',{
+      timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',
+      minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,hourCycle:'h23'
+    }));
+  }
+  return Object.fromEntries(reportFormatters.get(timeZone).formatToParts(new Date(ms)).map(part=>[part.type,part.value]));
+};
+database.function('report_local_day',{ deterministic:true },(ms,zone)=>{
+  const { year, month, day }=localParts(ms,zone);
+  return `${year.padStart(4,'0')}-${month}-${day}`;
+});
+database.function('report_local_time',{ deterministic:true },(ms,zone)=>{
+  const { hour, minute, second, fractionalSecond }=localParts(ms,zone);
+  return `${hour}:${minute}:${second}${fractionalSecond==='000' ? '' : '.'+fractionalSecond}`;
+});
+const sqliteTime = 'CAST(ROUND((julianday(checked_in_at)-2440587.5)*86400000) AS INTEGER)';
+database.exec(`CREATE INDEX IF NOT EXISTS idx_check_ins_report_order ON check_ins(${sqliteTime} DESC,id DESC);
+  CREATE INDEX IF NOT EXISTS idx_check_ins_report_employee ON check_ins(empleado_id,${sqliteTime} DESC,id DESC)`);
+export const attendanceReports = createReportStore(work => {
+  database.exec('BEGIN');
+  try {
+    const job=work();
+    let step=job.next();
+    while (!step.done) step=job.next(database.prepare(step.value.sql).all(...step.value.args));
+    database.exec('COMMIT');
+    return step.value;
+  } catch (error) { database.exec('ROLLBACK'); throw error; }
+},'sqlite');
 
 export function closeDatabase() {
   database.close();

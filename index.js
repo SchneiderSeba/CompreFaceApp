@@ -40,7 +40,8 @@ import { parseEmployeeInput, parsePositiveId, parseSubjectInput } from './src/va
 import { abandonFaceOperation, applyFaceOperation, listFaceOperations, requestKey as requireOperationKey, retryFaceOperation, verifyEmployeeFace } from './src/face-operations.js';
 import { decideAttendance } from './attendanceDecision.js';
 import { MAX_IMAGE_JSON_BYTES, validateImage } from './src/image-policy.js';
-import { importEmployeeCsv, formatCheckinsCsv, MAX_EMPLOYEE_CSV_JSON_BYTES } from './src/employee-csv.js';
+import { importEmployeeCsv, MAX_EMPLOYEE_CSV_JSON_BYTES } from './src/employee-csv.js';
+import { sendReportCsv } from './src/report-export.js';
 import { SESSION_MAX_MS, validKioskId } from './src/kiosk-store.js';
 import {
   allowedClientOrigins, boundedCounters, concurrencyGate, enforceQuota, getCookie, guardWrites,
@@ -212,30 +213,16 @@ app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
   res.json(await getDashboardStats());
 });
 
-function reportFilters(query = {}) {
-  const employeeId = Number.parseInt(query.employeeId, 10);
-  return {
-    from: typeof query.from === 'string' ? query.from : undefined,
-    to: typeof query.to === 'string' ? query.to : undefined,
-    employeeId: Number.isInteger(employeeId) && employeeId > 0 ? employeeId : undefined,
-    page: query.page,
-    pageSize: query.pageSize,
-    period: ['day', 'week', 'month', 'range'].includes(query.period) ? query.period : 'week'
-  };
-}
-
 app.get('/api/admin/reports', requireAdmin, async (req, res) => {
-  res.json(await getDashboardReport(reportFilters(req.query)));
+  res.set('Cache-Control','private, no-store').json(await getDashboardReport(req.query));
 });
 
 app.get('/api/admin/check-ins', requireAdmin, async (req, res) => {
-  res.json(await listCheckIns(reportFilters(req.query)));
+  res.set('Cache-Control','private, no-store').json(await listCheckIns(req.query));
 });
 
 app.get('/api/admin/reports/daily.csv', requireAdmin, async (req, res) => {
-  const report = await listCheckIns({ ...reportFilters(req.query), page: 1, pageSize: 100 });
-  res.type('text/csv').set('Content-Disposition', 'attachment; filename="check-ins.csv"')
-    .send(formatCheckinsCsv(report.items));
+  await sendReportCsv(res,req.query);
 });
 
 app.patch('/api/employees/:id', requireAdmin, jsonOnly, smallJson, async (req, res) => {

@@ -650,3 +650,28 @@ referencias, el actor, los intentos y el último error operativo.
   marcación manual la mantiene por administrador, empleado y motivo. Repetir
   por pérdida de respuesta no genera otra asistencia; una marcación nueva usa
   una clave nueva. No cambia la política laboral para ingresos repetidos.
+
+### Reportes de asistencia
+
+En **Administración → Reportes**, elegí Hoy, Últimos 7 días, Últimos 30 días o un
+rango de hasta 366 días corridos y, si querés, un empleado. Al aplicar los filtros
+se reinicia la página. El panel muestra el rango, la zona de la sede y el corte
+real; las páginas y el CSV conservan ese corte hasta volver a aplicar.
+
+- `REPORT_TIME_ZONE` acepta una zona IANA y por defecto es `UTC`. Para una sede en
+  Dublín configurá `Europe/Dublin`; para otra sede, confirmá su zona antes de
+  desplegar. La base sigue guardando instantes UTC. El rango empieza en la
+  medianoche local inicial y termina antes de la medianoche posterior al
+  último día elegido, acotado también por el corte.
+- `WORKDAY_START` (por defecto `09:00`) es solo una referencia: se compara con el
+  primer fichaje de cada persona y día local, no con marcaciones posteriores.
+  «Sin marcación» cuenta fichas actualmente activas creadas antes del fin
+  observado, dentro del filtro. Sin calendario, turnos ni historial de
+  contratación, estos indicadores **no prueban tardanzas ni ausencias**.
+- `GET /api/admin/reports`, `GET /api/admin/check-ins` y `GET /api/admin/reports/daily.csv`
+  comparten período y empleado. El CSV conserva el orden por fecha e ID y todas
+  las filas, incluso si el detalle está en otra página. Incluye la fecha UTC
+  (`fecha`), la fecha local (`fecha_sede`), la zona y el método.
+  `X-Report-Row-Count` indica el total contrastado. Una exportación toma una
+  instantánea de lectura, escribe en un archivo temporal privado y desvinculado,
+  y solo inicia la descarga si coincide el total. No conserva archivos de reporte.

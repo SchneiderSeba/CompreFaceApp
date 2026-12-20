@@ -100,6 +100,14 @@ El [cliente de cámara](FrontEnd/faceApp/src/components/WebCaptureV2.tsx#L73) ge
 
 ## 3. Reportes y reglas del negocio
 
+### Implementación
+
+- ✅ Resumen, gráficos, detalle y CSV comparten el período de la sede, el instante de corte y el filtro de empleado. El detalle vuelve a la página 1 al aplicar filtros.
+- ✅ El CSV lee el conjunto completo en una instantánea con paginación estable por fecha e ID; contrasta cantidad total y no envía una descarga parcial como correcta.
+- ✅ Se evalúa el primer ingreso de cada persona y día local. El panel muestra la hora de referencia y «sin marcación» para la población filtrada, sin inferir ausencias ni turnos.
+- ✅ Pruebas sobre PostgreSQL y SQLite con más de 500 marcas, cruce de medianoche local, transición de verano/invierno, fechas inválidas, ausencia de datos y claves de orden repetidas.
+- ⏳ Antes de publicar el punto 3, confirmar la zona IANA y la hora de referencia operativa de la sede. El valor base sigue siendo UTC y 09:00; no se cambia la configuración de producción desde la rama.
+
 **P1 · Una marcación indica que se registró un evento.** Para concluir que alguien llegó tarde o faltó se necesita conocer cuándo se esperaba su presencia.
 
 | Hallazgo | Evidencia y decisión |

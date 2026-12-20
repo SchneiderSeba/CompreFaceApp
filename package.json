@@ -18,6 +18,7 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@js-temporal/polyfill": "0.5.1",
     "cors": "^2.8.5",
     "csv-parse": "^7.0.3",
     "dotenv": "^17.2.3",

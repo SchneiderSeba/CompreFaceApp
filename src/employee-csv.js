@@ -127,11 +127,16 @@ function spreadsheetText(value) {
   return /^[\s\p{Cf}]*[=+\-@]/u.test(text.normalize('NFKC')) ? `Texto: ${text}` : text;
 }
 
-export function formatCheckinsCsv(items) {
+export function formatCheckinsCsv(items, { includeHeader = true, timeZone } = {}) {
+  const formatter = timeZone ? new Intl.DateTimeFormat('sv-SE',{
+    timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+  }) : null;
   return [
-    ['id', 'empleado', 'legajo', 'fecha', 'similitud', 'deteccion'],
-    ...items.map(({ id, displayName, employeeCode, checkedInAt, similarity, detectionProbability }) => [
-      id, spreadsheetText(displayName), spreadsheetText(employeeCode), checkedInAt, similarity, detectionProbability
+    ...(includeHeader ? [['id','empleado','legajo','fecha','similitud','deteccion',
+      ...(formatter ? ['fecha_sede','zona_horaria','metodo'] : [])]] : []),
+    ...items.map(({ id, displayName, employeeCode, checkedInAt, similarity, detectionProbability, method }) => [
+      id, spreadsheetText(displayName), spreadsheetText(employeeCode), checkedInAt, similarity, detectionProbability,
+      ...(formatter ? [formatter.format(Date.parse(checkedInAt)),timeZone,method ?? ''] : [])
     ])
   ].map((row) => row.map(quoteCsv).join(',')).join('\r\n');
 }

@@ -3,6 +3,15 @@ import { after, before, test } from 'node:test';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { parse as parseCsv } from 'csv-parse/sync';
+
+const dir = mkdtempSync(join(tmpdir(),'report-api-fixture-'));
+const apiSqlite = join(dir,'fixture.sqlite');
+
 
 let server;
 let baseUrl;
@@ -27,12 +36,14 @@ let uploadCalls = 0;
 let uploadResponseLost = false;
 let deleteUnavailable = false;
 before(async () => {
-  process.env.DATABASE_PATH = ':memory:';
+  process.env.DATABASE_PATH = apiSqlite;
   if (process.env.CF_TEST_API_DATABASE_URL) process.env.DATABASE_URL = process.env.CF_TEST_API_DATABASE_URL;
   else delete process.env.DATABASE_URL;
   process.env.ADMIN_USERNAME = 'admin-test';
   process.env.ADMIN_PASSWORD = 'a-strong-test-password';
   process.env.ADMIN_DISPLAY_NAME = 'Admin Test';
+  process.env.REPORT_TIME_ZONE = 'Europe/Dublin';
+  process.env.WORKDAY_START = '09:00';
   process.env.COMPRE_FACE_API_KEY = 'test-key';
   process.env.COMPREFACE_API_KEY_ENV = 'COMPRE_FACE_API_KEY';
   process.env.CLIENT_ORIGIN = [origin, customOrigin].join(',');
@@ -121,6 +132,7 @@ after(async () => {
   });
   await new Promise(resolve => engine.close(resolve));
   await closeDatabase();
+  rmSync(dir,{recursive:true,force:true});
 });
 
 test('rejects invalid admin credentials', async () => {
@@ -493,4 +505,107 @@ test('abandoning an uncertain empty subject never links a late remote example', 
   assert.equal((await (await send('retry')).json()).operation.status,'failed');
   assert.equal(remoteFaces.get(op.subject),undefined);
   assert.equal((await provider.getEmployeeById(live.id)).comprefaceImageId,live.comprefaceImageId);
+});
+
+test('report summary, list, chart and full CSV agree across Dublin midnight, DST and page ties',async()=>{
+  const provider=await import('../database-provider.js');
+  const staff = await Promise.all(['REPORT-A','REPORT-B','REPORT-C','REPORT-D'].map(employeeCode=>
+    provider.createEmployee({displayName:employeeCode,employeeCode,comprefaceSubject:'local_'+employeeCode,comprefaceImageId:null})));
+  const [a,b,c,d]=staff;
+  await provider.setEmployeeActive({id:d.id,active:false});
+  const pgURL=process.env.CF_TEST_API_DATABASE_URL;
+  const db=pgURL
+    ? new (await import('pg')).default.Pool({connectionString:pgURL})
+    : new DatabaseSync(apiSqlite);
+  const change=async(sql,params)=>{
+    let n=0;
+    return pgURL ? db.query(sql.replace(/\?/g,()=>'$'+(++n)),params) : db.prepare(sql).run(...params);
+  };
+  const employeeSince=async(item,instant)=>change('UPDATE empleados SET created_at=? WHERE id=?',[instant,item.id]);
+  const insert=async(item,instant,method='face')=>change(
+    'INSERT INTO check_ins(empleado_id,checked_in_at,method) VALUES (?,?,?)',[item.id,instant,method]);
+  try {
+    await employeeSince(a,'2025-01-01T00:00:00.000Z');
+    await employeeSince(b,'2025-01-01T00:00:00.000Z');
+    await employeeSince(c,'2026-03-30T12:00:00.000Z'); // created after the observed period
+    await employeeSince(d,'2025-01-01T00:00:00.000Z'); // inactive
+    await insert(a,'2026-03-28T23:59:59.000Z'); // previous local day
+    await insert(a,'2026-03-29T00:00:00.000Z','manual'); // start is included
+    await insert(a,'2026-03-29T08:55:00.000Z');
+    for(let i=0;i<513;i++) await insert(a,'2026-03-29T12:00:00.000Z'); // ID tie across export pages
+    await insert(a,'2026-03-29T23:00:00.000Z'); // exactly next midnight is excluded
+    await insert(d,'2026-03-29T11:00:00.000Z'); // historical marks remain visible for inactive people
+
+    const get=path=>fetch(baseUrl+path,{headers:{cookie:adminCookie}});
+    const dates='period=range&from=2026-03-29&to=2026-03-29';
+    const response=await get('/api/admin/reports?'+dates);
+    assert.equal(response.status,200);
+    const { report,checkIns,employeeActivity }=await response.json();
+    assert.equal(report.period.timeZone,'Europe/Dublin');
+    assert.equal(report.period.endExclusive,'2026-03-29T23:00:00.000Z');
+    assert.equal(report.checkIns,516);
+    assert.equal(report.firstEntries,2);
+    assert.equal(report.lateCheckIns,1);
+    assert.equal(report.withCheckIn,2);
+    assert.equal(report.withoutCheckIn,1);
+    assert.equal(report.eligibleEmployees,2);
+    assert.deepEqual(report.chart,[{day:'2026-03-29',count:516}]);
+    assert.equal(checkIns.total,516);
+    assert.ok(employeeActivity.some(item=>item.employeeId===d.id));
+    const filtered=await (await get('/api/admin/reports?'+dates+'&employeeId='+a.id)).json();
+    assert.equal(filtered.report.checkIns,515);
+    assert.equal(filtered.report.lateCheckIns,0);
+    assert.equal(filtered.report.withoutCheckIn,0);
+    const noMarks=await (await get('/api/admin/reports?'+dates+'&employeeId='+b.id)).json();
+    assert.equal(noMarks.report.checkIns,0);
+    assert.equal(noMarks.report.withoutCheckIn,1);
+    assert.deepEqual(noMarks.report.chart,[{day:'2026-03-29',count:0}]);
+    const one=await (await get('/api/admin/check-ins?'+dates+'&employeeId='+a.id+'&page=2&pageSize=5')).json();
+    assert.equal(one.total,515);
+    assert.equal(one.items.length,5);
+    const relative=await (await get('/api/admin/reports?period=week&employeeId='+a.id)).json();
+    assert.equal(relative.report.chart.length,7);
+    assert.equal(relative.report.checkIns,0);
+
+    const csv=await get('/api/admin/reports/daily.csv?'+dates+'&page=3&employeeId='+a.id);
+    assert.equal(csv.status,200);
+    assert.equal(csv.headers.get('x-report-row-count'),'515');
+    const data=parseCsv(await csv.text(),{columns:true});
+    assert.equal(data.length,515);
+    assert.equal(new Set(data.map(row=>row.id)).size,515);
+    assert.ok(Number(data[0].id)>Number(data[249].id));
+    assert.equal(data[0].fecha_sede,'2026-03-29 13:00:00');
+    assert.equal(data.at(-1).metodo,'manual');
+    assert.ok(data.every(row=>row.zona_horaria==='Europe/Dublin' && row.legajo==='REPORT-A'));
+    const empty=await get('/api/admin/reports/daily.csv?'+dates+'&employeeId='+b.id);
+    assert.equal(empty.headers.get('x-report-row-count'),'0');
+    assert.deepEqual(parseCsv(await empty.text(),{columns:true}),[]);
+
+    const pinned = dates+'&employeeId='+a.id+'&asOf='+encodeURIComponent('2026-03-29T13:00:00.000Z');
+    const beforeCut=(await (await get('/api/admin/reports?'+pinned)).json()).report;
+    await insert(a,'2026-03-29T13:00:00.000Z'); // strict upper bound, not part of the frozen filter
+    const pinnedList=await (await get('/api/admin/check-ins?'+pinned)).json();
+    const pinnedExport=await get('/api/admin/reports/daily.csv?'+pinned);
+    assert.equal(beforeCut.checkIns,515);
+    assert.equal(pinnedList.total,515);
+    assert.equal(pinnedExport.headers.get('x-report-row-count'),'515');
+    assert.equal(parseCsv(await pinnedExport.text(),{columns:true}).length,515);
+
+    // Check an exact wall-clock threshold, over a DST fold, and across the end-of-day boundary.
+    await insert(b,'2026-10-25T09:00:00.000Z');
+    await insert(b,'2026-10-25T13:00:00.000Z');
+    await insert(b,'2026-10-25T00:30:01.000Z');
+    await insert(b,'2026-10-25T01:30:01.000Z');
+    await insert(b,'2026-10-26T00:00:00.000Z');
+    await insert(a,'2026-10-25T09:00:00.000Z');
+    await insert(a,'2026-10-25T13:00:00.000Z');
+    const winter='from=2026-10-25&to=2026-10-25';
+    const fold=await (await get('/api/admin/reports?'+winter)).json();
+    assert.equal(fold.report.checkIns,6);
+    assert.equal(fold.report.firstEntries,2);
+    assert.equal(fold.report.lateCheckIns,0);
+    assert.equal((await get('/api/admin/reports?period=range&from=2026-02-30&to=2026-03-01')).status,400);
+    assert.equal((await get('/api/admin/check-ins?employeeId=1abc')).status,400);
+    assert.equal((await get('/api/admin/reports/daily.csv?from=2026-03-31&to=2026-03-01')).status,400);
+  } finally { if(pgURL) await db.end(); else db.close(); }
 });
