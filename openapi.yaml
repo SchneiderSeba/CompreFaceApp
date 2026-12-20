@@ -157,6 +157,8 @@ paths:
               properties:
                 employeeId: { type: integer, minimum: 1 }
                 reason: { type: string, minLength: 1, maxLength: 240 }
+      parameters:
+        - { $ref: '#/components/parameters/OperationKey' }
       responses:
         '201': { description: Asistencia registrada }
         '409': { description: Empleado no disponible o inactivo }
@@ -170,6 +172,8 @@ paths:
     post:
       summary: Registrar empleado y rostro
       security: [{ cookieAuth: [], csrf: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/OperationKey' }
       responses:
         '201': { description: Empleado creado }
         '409': { description: Empleado duplicado }
@@ -181,6 +185,49 @@ paths:
         '201': { description: Totales creados, omitidos y errores por fila }
         '400': { description: Formato o estructura inválidos }
         '413': { description: CSV demasiado grande }
+  /api/employees/{id}/face:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      summary: Reemplazar la referencia, con limpieza duradera de la anterior
+      security: [{ cookieAuth: [], csrf: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/OperationKey' }
+      responses:
+        '200': { description: Empleado y estado de limpieza }
+        '409': { description: Cambio en conflicto o pendiente de reconciliación }
+    delete:
+      summary: Retirar la referencia local y programar la limpieza remota
+      security: [{ cookieAuth: [], csrf: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/OperationKey' }
+      responses:
+        '200': { description: Vínculo retirado y estado de limpieza }
+  /api/admin/face-diagnostics/{id}/verification:
+    get:
+      summary: Verificar el par actual con el motor, sin descargar la foto
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: verified, pending o desynchronized }
+  /api/admin/face-operations/{id}/retry:
+    post:
+      summary: Reconciliar un alta, reemplazo o limpieza sin enviar otra foto
+      security: [{ cookieAuth: [], csrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Estado de la operación }
+  /api/admin/face-operations/{id}/abandon:
+    post:
+      summary: Descartar un envío incierto sin autorizar una referencia tardía
+      security: [{ cookieAuth: [], csrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Estado de la operación descartada }
+        '409': { description: Aún es reciente, no es incierta o el motor no confirma ausencia }
   /api/admin/face-diagnostics:
     get:
       summary: Diagnóstico administrativo de vínculos locales
@@ -198,6 +245,12 @@ paths:
         '409': { description: Sujeto ya utilizado }
         '422': { description: El motor no comprobó el vínculo }
 components:
+  parameters:
+    OperationKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
   securitySchemes:
     cookieAuth: { type: apiKey, in: cookie, name: __Host-faceapp_session }
     kioskCookie: { type: apiKey, in: cookie, name: __Host-faceapp_kiosk }

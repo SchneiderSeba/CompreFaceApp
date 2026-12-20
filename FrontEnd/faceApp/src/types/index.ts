@@ -45,7 +45,7 @@ export interface FaceDiagnostic {
   employee: Employee
   subject: string
   imageId: string | null
-  synchronization: 'linked' | 'incomplete'
+  synchronization: 'registered' | 'pending' | 'verified' | 'desynchronized'
 }
 
 export interface DashboardStats {
@@ -114,3 +114,13 @@ export interface RecognitionResponse {
 }
 
 export type { FaceItem }
+
+export interface FaceOperation {
+  id: string
+  employeeId: number | null
+  kind: 'enroll' | 'replace' | 'remove'
+  status: 'uploading' | 'uncertain' | 'cleanup_pending' | 'orphan_watch' | 'complete' | 'failed'
+  attempts: number
+  updatedAt: string
+  errorCode: string | null
+}

@@ -6,9 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import {
-  addCapturedFace,
   checkRecognitionService,
-  deleteCapturedFace,
   recognitionConfiguration,
   verifyFaceLink
 } from './faceRecognice.js';
@@ -24,7 +22,7 @@ import {
   getDashboardReport,
   getEmployeeById,
   getFaceDiagnostics,
-  reassignEmployeeSubject,
+  faceOperationStore,
   refreshSession,
   getUserBySession,
   listEmployees,
@@ -32,7 +30,6 @@ import {
   listCheckIns,
   listAuditLog,
   setEmployeeActive,
-  updateEmployeeFace,
   updateEmployee,
   verifyPassword,
   databaseDriver, kioskStore, createManualCheckIn
@@ -40,6 +37,7 @@ import {
 import { getSessionToken, isAdminEnabled, requireAdmin, SESSION_COOKIE } from './auth.js';
 import { AppError, ERROR_CODES, sendError } from './src/http-errors.js';
 import { parseEmployeeInput, parsePositiveId, parseSubjectInput } from './src/validators.js';
+import { abandonFaceOperation, applyFaceOperation, listFaceOperations, requestKey as requireOperationKey, retryFaceOperation, verifyEmployeeFace } from './src/face-operations.js';
 import { decideAttendance } from './attendanceDecision.js';
 import { MAX_IMAGE_JSON_BYTES, validateImage } from './src/image-policy.js';
 import { importEmployeeCsv, formatCheckinsCsv, MAX_EMPLOYEE_CSV_JSON_BYTES } from './src/employee-csv.js';
@@ -148,9 +146,9 @@ app.post('/admin/checkins/manual', requireAdmin, jsonOnly, smallJson, async (req
   if (!reason || reason.length > 240 || /[\p{C}]/u.test(reason)) {
     return res.status(400).json({ code: 'INVALID_REASON', error: 'Ingresá un motivo de hasta 240 caracteres.' });
   }
-  const result = await createManualCheckIn({ employeeId, reason, actorUserId: req.user.id });
+  const result = await createManualCheckIn({ employeeId, reason, actorUserId: req.user.id, requestKey: requireOperationKey(req.get('Idempotency-Key')) });
   if (!result) return res.status(409).json({ code: 'EMPLOYEE_UNAVAILABLE', error: 'No se puede registrar a un empleado que no está activo.' });
-  res.status(201).json({ status: 'recorded', occurredAt: result.checkedInAt, eventRef: String(result.id) });
+  res.status(201).json({ status: 'recorded', occurredAt: result.checkedInAt, eventRef: result.eventRef });
 });
 
 app.post('/api/auth/login', quota(loginAttempts, requestKey), jsonOnly, smallJson, async (req, res) => {
@@ -279,129 +277,74 @@ app.patch('/api/employees/:id/status', requireAdmin, jsonOnly, smallJson, async 
   res.json({ employee });
 });
 
-app.post('/api/employees/:id/face', requireAdmin, imageSlots, jsonOnly, pictureJson, async (req, res) => {
-  const id = parsePositiveId(req.params.id, 'El empleado');
-  const employee = await getEmployeeById(id);
-  if (!employee) return res.status(404).json({ error: 'Empleado no encontrado' });
-  if (typeof req.body?.image !== 'string' || !req.body.image) return res.status(400).json({ error: 'No image provided' });
-  let faceResult;
-  let committed = false;
-  const release = req.holdCaptureSlot();
+async function faceWrite(req, res, kind) {
+  const release = req.holdCaptureSlot?.();
   try {
-    faceResult = await addCapturedFace(await validateImage(req.body.image), employee.comprefaceSubject);
-    const updated = await updateEmployeeFace({ id, comprefaceSubject: employee.comprefaceSubject, comprefaceImageId: faceResult.image_id, actorUserId: req.user.id });
-    committed = true;
-    if (employee.comprefaceImageId && employee.comprefaceImageId !== faceResult.image_id) {
-      await deleteCapturedFace(employee.comprefaceImageId).catch(() => logRequestFailure(req, 'OLD_FACE_DELETION_PENDING'));
+    const id = kind === 'enroll' ? null : parsePositiveId(req.params.id, 'El empleado');
+    const { image, name, employeeCode } = req.body ?? {};
+    if (kind !== 'remove' && !image) return res.status(400).json({ error: 'No image provided' });
+    const data = kind === 'enroll' ? parseEmployeeInput({ name, employeeCode }) : {};
+    const result = await applyFaceOperation({ kind, actor: req.user.id, key: requireOperationKey(req.get('Idempotency-Key')),
+      employeeId: id, displayName: data.displayName, code: data.employeeCode, image });
+    if (kind === 'enroll') {
+      return res.status(201).json({ ...result, success: true, name: result.employee.displayName,
+        employeeCode: result.employee.employeeCode });
     }
-    res.json({ employee: updated });
+    res.json(result);
   } catch (error) {
-    if (!committed && faceResult?.image_id) await deleteCapturedFace(faceResult.image_id)
-      .catch(() => logRequestFailure(req, 'FACE_CLEANUP_FAILED'));
-    if (!(error instanceof AppError) || error.status >= 500) logRequestFailure(req, 'EMPLOYEE_FACE_UPDATE_FAILED');
+    if (!(error instanceof AppError) || error.status >= 500) logRequestFailure(req, 'FACE_OPERATION_FAILED');
     sendError(res, error);
-  } finally { release(); }
-});
+  } finally { release?.(); }
+}
 
-app.delete('/api/employees/:id/face', requireAdmin, async (req, res) => {
-  const id = parsePositiveId(req.params.id, 'El empleado');
-  const employee = await getEmployeeById(id);
-  if (!employee) return res.status(404).json({ error: 'Empleado no encontrado' });
-  if (employee.comprefaceImageId) await deleteCapturedFace(employee.comprefaceImageId);
-  const updated = await updateEmployeeFace({ id, comprefaceSubject: employee.comprefaceSubject, comprefaceImageId: null, actorUserId: req.user.id });
-  res.json({ employee: updated });
-});
+app.post('/api/employees/:id/face', requireAdmin, imageSlots, jsonOnly, pictureJson,
+  (req, res) => faceWrite(req, res, 'replace'));
+app.delete('/api/employees/:id/face', requireAdmin, (req, res) => faceWrite(req, res, 'remove'));
 
 app.get('/api/admin/face-diagnostics', requireAdmin, async (_req, res) => {
-  res.json({ diagnostics: await getFaceDiagnostics() });
+  const [diagnostics, operations] = await Promise.all([getFaceDiagnostics(), listFaceOperations()]);
+  res.json({ diagnostics, operations });
+});
+app.get('/api/admin/face-diagnostics/:id/verification', requireAdmin, async (req, res) => {
+  const id = parsePositiveId(req.params.id, 'El empleado');
+  res.json({ synchronization: await verifyEmployeeFace(id) });
+});
+app.post('/api/admin/face-operations/:id/retry', requireAdmin, async (req, res) => {
+  if (!/^[a-f0-9-]{36}$/.test(req.params.id)) throw new AppError('INVALID_INPUT','Operación inválida.',400);
+  res.json({ operation: await retryFaceOperation(req.params.id, req.user.id) });
+});
+
+app.post('/api/admin/face-operations/:id/abandon', requireAdmin, async (req, res) => {
+  if (!/^[a-f0-9-]{36}$/.test(req.params.id)) throw new AppError('INVALID_INPUT','Operación inválida.',400);
+  res.json({ operation: await abandonFaceOperation(req.params.id, req.user.id) });
 });
 
 app.patch('/api/admin/face-diagnostics/:id', requireAdmin, jsonOnly, smallJson, async (req, res) => {
-  const employeeId = parsePositiveId(req.params.id, 'El empleado');
+  const id = parsePositiveId(req.params.id, 'El empleado');
   const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
-  const imageId = typeof req.body?.imageId === 'string' ? req.body.imageId.trim() : null;
-  try { parseSubjectInput(subject); } catch (error) { return sendError(res, error); }
-  if (!Number.isInteger(employeeId) || employeeId <= 0 || !/^[^\s]{1,120}$/.test(subject)) {
-    return res.status(400).json({ error: 'El sujeto de CompreFace no es válido' });
+  const imageId = typeof req.body?.imageId === 'string' && req.body.imageId.trim() ? req.body.imageId.trim() : null;
+  parseSubjectInput(subject);
+  if (req.body?.imageId != null && typeof req.body.imageId !== 'string') {
+    throw new AppError('INVALID_INPUT','Referencia de imagen inválida.',400);
   }
   try {
     if (imageId && (!/^[a-zA-Z0-9_-]{1,128}$/.test(imageId) || !(await verifyFaceLink({ subject, imageId })))) {
-      return res.status(422).json({ code: 'UNVERIFIED_LINK', error: 'El motor no verificó ese vínculo.' });
+      throw new AppError('UNVERIFIED_LINK', 'El motor no verificó ese vínculo.', 422);
     }
-    const employee = await reassignEmployeeSubject({ employeeId, comprefaceSubject: subject, comprefaceImageId: imageId });
-    if (!employee) return res.status(404).json({ error: 'Empleado no encontrado' });
-    res.json({ employee });
+    await faceOperationStore.reassign({ id, subject, imageId, actor: req.user.id });
+    res.json({ employee: await getEmployeeById(id), synchronization: imageId ? 'verified' : 'pending' });
   } catch (error) {
-    const duplicate = error.code === '23505' || error.message?.includes('UNIQUE constraint failed');
-    if (!duplicate) logRequestFailure(req, 'FACE_RELINK_FAILED');
-    res.status(duplicate ? 409 : (error.code === 'recognition_unavailable' ? 503 : 500)).json({
-      error: duplicate ? 'Ese sujeto ya está vinculado a otro empleado' : 'No se pudo reasignar el sujeto'
-    });
+    if (error.code === '23505' || error.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+       error.message?.includes('UNIQUE constraint failed')) {
+      throw new AppError('DUPLICATE','Ese sujeto ya está vinculado a otro empleado.',409);
+    }
+    if (error.code === 'recognition_unavailable') throw new AppError('PROVIDER_UNAVAILABLE','No se pudo consultar al motor.',503);
+    throw error;
   }
 });
 
-async function createEmployeeHandler(req, res) {
-  const release = req.holdCaptureSlot();
-  try {
-    const { image, name, employeeCode } = req.body ?? {};
-    
-    if (!image) {
-      return res.status(400).json({ error: 'No image provided' });
-    }
-
-    if (typeof name !== 'string' || !name.trim()) {
-      return res.status(400).json({ error: 'Name is required' });
-    }
-
-    const normalizedCode = typeof employeeCode === 'string' ? employeeCode.trim().toUpperCase() : '';
-    // Shared boundary validator keeps capture input rules consistent with admin edits.
-    parseEmployeeInput({ name, employeeCode: normalizedCode });
-    if (!/^[A-Z0-9_-]{2,32}$/.test(normalizedCode)) {
-      return res.status(400).json({ error: 'El legajo debe tener entre 2 y 32 letras, números, guiones o guiones bajos' });
-    }
-
-    const displayName = name.trim();
-    const comprefaceSubject = `employee_${normalizedCode}`;
-    let faceResult;
-
-    try {
-      faceResult = await addCapturedFace(await validateImage(image), comprefaceSubject);
-      const employee = await createEmployeeWithIdempotency({
-        displayName,
-        employeeCode: normalizedCode,
-        comprefaceSubject,
-        comprefaceImageId: faceResult.image_id,
-        idempotencyKey: req.get('Idempotency-Key')?.trim() || null,
-        actorUserId: req.user.id
-      });
-
-      res.status(201).json({
-        success: true,
-        name: employee.displayName,
-        employeeCode: employee.employeeCode,
-        image_id: faceResult.image_id,
-        subject: comprefaceSubject,
-        employee
-      });
-    } catch (error) {
-      if (faceResult?.image_id) {
-        try {
-          await deleteCapturedFace(faceResult.image_id);
-        } catch (cleanupError) {
-          logRequestFailure(req, 'FACE_CLEANUP_FAILED');
-        }
-      }
-      throw error;
-    }
-  } catch (error) {
-    const duplicate = error.code === '23505' || error.message?.includes('UNIQUE constraint failed');
-    if (duplicate) return res.status(409).json({ code: 'DUPLICATE', error: 'Ya existe un empleado con ese legajo' });
-    if (!(error instanceof AppError) || error.status >= 500) logRequestFailure(req, 'EMPLOYEE_CREATE_FAILED');
-    return sendError(res, error);
-  } finally { release(); }
-}
-
-app.post(['/capture', '/api/employees'], requireAdmin, imageSlots, jsonOnly, pictureJson, createEmployeeHandler);
+app.post(['/capture', '/api/employees'], requireAdmin, imageSlots, jsonOnly, pictureJson,
+  (req, res) => faceWrite(req, res, 'enroll'));
 
 app.post(['/recognize', '/recognize-face'], quota(ipCaptures, requestKey), requireKiosk,
   quota(kioskCaptures, req => req.kiosk.id), imageSlots, jsonOnly, pictureJson, async (req, res) => {

@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { createFaceOperationStore, faceOperationSchema } from './src/face-operation-store.js';
+import { AppError } from './src/http-errors.js';
 import { createKioskStore } from './src/kiosk-store.js';
 import {
   adminCredentialsConfigured, hashSessionToken, sessionToken, sessionView,
@@ -189,6 +191,9 @@ async function applySchemaMigrations() {
         )
       `);
       await client.query('CREATE INDEX IF NOT EXISTS idx_retired_admin_tokens_session ON retired_admin_tokens(session_id)');
+    }],
+    ['schema_v7_face_operations', async (client) => {
+      await client.query(faceOperationSchema);
     }],
     ['schema_v5_attendance_identity', async (client) => {
       await client.query('ALTER TABLE check_ins ADD COLUMN IF NOT EXISTS method TEXT');
@@ -474,21 +479,6 @@ export async function getEmployeeBySubject(subject) {
   return publicEmployee(result.rows[0]);
 }
 
-export async function reassignEmployeeSubject({ employeeId, comprefaceSubject, comprefaceImageId = null }) {
-  const result = await database.query(`
-    UPDATE empleados
-    SET compreface_subject = $1, compreface_image_id = $2, updated_at = CURRENT_TIMESTAMP
-    WHERE id = $3 RETURNING id
-  `, [comprefaceSubject, comprefaceImageId, employeeId]);
-  return result.rowCount ? getEmployeeById(employeeId) : null;
-}
-
-export async function updateEmployeeFace({ id, comprefaceSubject, comprefaceImageId, actorUserId = null }) {
-  const result = await database.query('UPDATE empleados SET compreface_subject = $1, compreface_image_id = $2, updated_at = CURRENT_TIMESTAMP, updated_by = $3 WHERE id = $4 RETURNING id', [comprefaceSubject, comprefaceImageId, actorUserId, id]);
-  if (result.rowCount) await recordAudit({ actorUserId, action: 'employee.face_replaced', entityId: id, details: { subject: comprefaceSubject, imageId: comprefaceImageId } });
-  return result.rowCount ? getEmployeeById(id) : null;
-}
-
 export async function getFaceDiagnostics() {
   const result = await database.query(`
     SELECT empleados.*, COUNT(check_ins.id) AS check_in_count,
@@ -500,7 +490,7 @@ export async function getFaceDiagnostics() {
     employee: publicEmployee(row),
     imageId: row.compreface_image_id,
     subject: row.compreface_subject,
-    synchronization: row.compreface_subject && row.compreface_image_id ? 'linked' : 'incomplete'
+    synchronization: row.compreface_subject && row.compreface_image_id ? 'registered' : 'pending'
   }));
 }
 
@@ -568,6 +558,18 @@ async function attendanceTransaction(work) {
   }
 }
 
+export const faceOperationStore = createFaceOperationStore((work, lock = true) => attendanceTransaction(async (client) => {
+  if (lock) await client.query('SELECT pg_advisory_xact_lock(1835971110)');
+  const job = work();
+  let step = job.next();
+  while (!step.done) {
+    let count = 0;
+    const sql = step.value.sql.replace(/\?/g, () => '$' + (++count));
+    step = job.next((await client.query(sql, step.value.args)).rows);
+  }
+  return step.value;
+}));
+
 export async function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity, detectionProbability,
   idempotencyKey, kioskId, sessionDigest, signal }) {
   return attendanceTransaction(async (client) => {
@@ -598,23 +600,31 @@ export async function recordVerifiedCheckIn({ employeeId, subject, imageId, simi
   });
 }
 
-export async function createManualCheckIn({ employeeId, reason, actorUserId }) {
+export async function createManualCheckIn({ employeeId, reason, actorUserId, requestKey }) {
   const explanation = typeof reason === 'string' ? reason.trim() : '';
   if (!explanation || explanation.length > 240 || !Number.isSafeInteger(actorUserId) || actorUserId < 1) {
     throw Object.assign(new Error('invalid_manual_attendance'), { statusCode: 400 });
   }
+  const key = requestKey ? `manual-v1:${actorUserId}:${requestKey}` : null;
   return attendanceTransaction(async (client) => {
     const { rowCount } = await client.query('SELECT id FROM empleados WHERE id = $1 AND activo IS TRUE FOR UPDATE', [employeeId]);
     if (!rowCount) return null;
-    const { rows: [row] } = await client.query(`
-      INSERT INTO check_ins (empleado_id, method, manual_reason) VALUES ($1, 'manual', $2)
-      RETURNING id, empleado_id, checked_in_at
-    `, [employeeId, explanation]);
-    await client.query(`
+    const { rows: [inserted] } = await client.query(`
+      INSERT INTO check_ins (empleado_id, method, manual_reason, idempotency_key, event_ref)
+      VALUES ($1, 'manual', $2, $3, $4) ON CONFLICT DO NOTHING
+      RETURNING id, empleado_id, checked_in_at, event_ref
+    `, [employeeId, explanation, key, randomUUID()]);
+    const row = inserted ?? (await client.query(
+      "SELECT id, empleado_id, manual_reason, checked_in_at, event_ref FROM check_ins WHERE idempotency_key=$1 AND method='manual'",
+      [key])).rows[0];
+    if (!inserted && (!row || Number(row.empleado_id) !== employeeId || row.manual_reason !== explanation)) {
+      throw new AppError('INCOMPATIBLE_REQUEST','La referencia corresponde a otro ingreso manual.',409);
+    }
+    if (inserted) await client.query(`
       INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
       VALUES ($1, 'employee.manual_check_in', 'employee', $2, $3)
     `, [actorUserId, employeeId, JSON.stringify({ eventId: row.id })]);
-    return { id: row.id, employeeId: Number(row.empleado_id), checkedInAt: serializedDate(row.checked_in_at) };
+    return { id: row.id, eventRef: row.event_ref, employeeId: Number(row.empleado_id), checkedInAt: serializedDate(row.checked_in_at) };
   });
 }
 

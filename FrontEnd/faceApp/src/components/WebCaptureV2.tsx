@@ -10,7 +10,7 @@ interface WebCaptureV2Props {
   onUnauthorized: () => void;
   onRecognized: (recognition: RecognitionResponse) => void;
 }
-type Attempt = { image: string; key: string; expiresAt: number };
+type Attempt = { image: string; key: string; expiresAt: number; enrollment?: { name: string; employeeCode: string } };
 const genericRefusal = 'No se pudo confirmar el ingreso. Vuelve a intentar o pide asistencia a un supervisor.';
 
 export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: WebCaptureV2Props) {
@@ -18,6 +18,7 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
   const pendingRef = useRef<Attempt | null>(null);
   const retryTimer = useRef<number | null>(null);
   const request = useRef<AbortController | null>(null);
+  const leavingForWelcome = useRef(false);
   const [terminal, setTerminal] = useState<'checking' | 'paired' | 'unpaired' | 'unavailable'>('checking');
   const [pairingCode, setPairingCode] = useState('');
   const [pairingBusy, setPairingBusy] = useState(false);
@@ -105,7 +106,7 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
   };
 
   const recognize = async (attempt: Attempt) => {
-    if (request.current) return;
+    if (request.current || leavingForWelcome.current) return;
     if (Date.now() >= attempt.expiresAt) { dropAttempt(); setMessage(genericRefusal); return; }
     if (retryTimer.current != null) clearTimeout(retryTimer.current);
     setCanRetry(false);
@@ -119,6 +120,7 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
       if (op.signal.aborted) return;
       dropAttempt();
       if (data.status === 'accepted' && data.eventRef != null && typeof data.occurredAt === 'string') {
+        leavingForWelcome.current = true;
         onRecognized({ status: 'accepted', firstName: data.firstName, occurredAt: data.occurredAt, eventRef: data.eventRef });
       } else setMessage(genericRefusal);
     } catch (error) {
@@ -144,8 +146,38 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
     }
   };
 
+  const sendEnrollment = async (attempt: Attempt) => {
+    if (!attempt.enrollment || request.current || Date.now() >= attempt.expiresAt) { dropAttempt(); return; }
+    dropAttempt();
+    const op = new AbortController();
+    request.current = op;
+    setLoading(true);
+    try {
+      await api.post('/capture', { image: attempt.image, ...attempt.enrollment },
+        { signal: op.signal, headers: { 'Idempotency-Key': attempt.key } });
+      if (!op.signal.aborted) {
+        setMessage('Alta completada. Puedes revisar la ficha en Administración.');
+        setName('');
+        setEmployeeCode('');
+      }
+    } catch (error) {
+      if (!op.signal.aborted) {
+        if (isApiError(error) && error.response?.status === 401) onUnauthorized();
+        else if (Date.now() < attempt.expiresAt && isApiError(error) && (!error.response || error.response.status >= 500)) {
+          pendingRef.current = attempt;
+          setCanRetry(true);
+          retryTimer.current = window.setTimeout(dropAttempt, attempt.expiresAt - Date.now());
+          setMessage('No se confirmó el alta. Reintentá el mismo envío o consultá Diagnóstico facial.');
+        } else setMessage('No se confirmó el alta. Revisá la captura y Diagnóstico facial en Administración.');
+      }
+    } finally {
+      request.current = null;
+      setLoading(false);
+    }
+  };
+
   const capture = async () => {
-    if (!cameraAllowed || !cameraReady || request.current) return;
+    if (!cameraAllowed || !cameraReady || request.current || leavingForWelcome.current) return;
     dropAttempt();
     setMessage(null);
     const image = webcamRef.current?.getScreenshot();
@@ -153,26 +185,9 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
       setMessage('No se pudo capturar una imagen. Revisa la cámara.');
       return;
     }
-    const key = crypto.randomUUID();
-    if (!enrolling) return recognize({ image, key, expiresAt: Date.now() + 30_000 });
-    const op = new AbortController();
-    request.current = op;
-    setLoading(true);
-    try {
-      await api.post('/capture', { image, name: name.trim(), employeeCode: employeeCode.trim() },
-        { signal: op.signal, headers: { 'Idempotency-Key': key } });
-      if (!op.signal.aborted) setMessage('Alta completada. Puedes revisar la ficha en Administración.');
-    } catch (error) {
-      if (!op.signal.aborted) {
-        if (isApiError(error) && error.response?.status === 401) onUnauthorized();
-        else setMessage('No se pudo registrar el alta. Revisa los datos desde Administración.');
-      }
-    } finally {
-      request.current = null;
-      setLoading(false);
-      setName('');
-      setEmployeeCode('');
-    }
+    const attempt = { image, key: crypto.randomUUID(), expiresAt: Date.now() + 30_000 };
+    if (!enrolling) return recognize(attempt);
+    return sendEnrollment({ ...attempt, enrollment: { name: name.trim(), employeeCode: employeeCode.trim() } });
   };
 
   return (
@@ -209,14 +224,14 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
           <div className="controls-section">
             {enrolling ? (
               <div className="new-face-fields">
-                <label>Nombre completo <input value={name} onChange={(e) => setName(e.target.value)} maxLength={150} /></label>
-                <label>Legajo <input value={employeeCode} onChange={(e) => setEmployeeCode(e.target.value.toUpperCase())} maxLength={64} /></label>
+                <label>Nombre completo <input value={name} disabled={loading || canRetry} onChange={(e) => setName(e.target.value)} maxLength={120} /></label>
+                <label>Legajo <input value={employeeCode} disabled={loading || canRetry} onChange={(e) => setEmployeeCode(e.target.value.toUpperCase())} maxLength={32} /></label>
               </div>
             ) : <p className="mode-description">Fichaje con supervisión. Si no puedes usar la cámara, pide un registro manual al supervisor.</p>}
-            {canRetry && !enrolling ? (
+            {canRetry ? (
               <>
                 <button type="button" className="capture-button" disabled={loading}
-                  onClick={() => { if (pendingRef.current) void recognize(pendingRef.current); }}>Reintentar el mismo envío</button>
+                  onClick={() => { const attempt = pendingRef.current; if (attempt) void (enrolling ? sendEnrollment(attempt) : recognize(attempt)); }}>Reintentar el mismo envío</button>
                 <button type="button" className="secondary-action"
                   onClick={() => { dropAttempt(); setMessage(null); }}>Descartar captura</button>
               </>

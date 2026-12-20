@@ -127,3 +127,32 @@ test('row lock waits for a concurrent deactivation and rechecks the predicate', 
     writer.release();
   }
 });
+
+test('face operation rolls employee and audit back together and preserves the reservation', async () => {
+  const operationKey = 'atomic-enrollment-audit-fixture';
+  const journal = provider.faceOperationStore;
+  const { op } = await journal.reserve({
+    kind:'enroll', actor, key:operationKey, code:'ATOMIC-FIXTURE',displayName:'Synthetic Atomic Employee'
+  });
+  const imageId = 'synthetic-intent-atomic-id';
+  if (testPostgres) {
+    await query(`CREATE FUNCTION mock_audit_outage() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'synthetic audit outage'; END; $$`);
+    await query(`CREATE TRIGGER mock_audit_outage BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION mock_audit_outage()`);
+  } else {
+    await query(`CREATE TRIGGER mock_audit_outage BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'synthetic audit outage'); END`);
+  }
+  try {
+    await assert.rejects(async () => journal.commit(op.id,imageId),/synthetic audit outage/);
+    assert.equal((await query("SELECT id FROM empleados WHERE legajo='ATOMIC-FIXTURE'")).length,0);
+    assert.equal((await journal.get(op.id)).state,'uploading');
+  } finally {
+    await query(testPostgres ? 'DROP TRIGGER mock_audit_outage ON audit_log' : 'DROP TRIGGER mock_audit_outage');
+    if (testPostgres) await query('DROP FUNCTION mock_audit_outage()');
+  }
+  const recovered = await journal.commit(op.id,imageId,actor);
+  assert.equal(recovered.state,'complete');
+  const existing = await provider.getEmployeeById(recovered.employee_id);
+  assert.equal(existing.comprefaceImageId,imageId);
+  assert.equal((await provider.listAuditLog({entityId:existing.id})).filter(row=>row.action==='employee.created').length,1);
+});

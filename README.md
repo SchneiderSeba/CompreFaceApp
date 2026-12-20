@@ -620,3 +620,33 @@ Puedes usarlo, modificarlo y distribuirlo libremente.
 </div>
 
 ---
+
+### Recuperación de operaciones entre la base y CompreFace
+
+El alta y el reemplazo reservan primero una operación por administrador, tipo y
+`Idempotency-Key` (16 a 128 caracteres); el cliente debe conservarla al repetir
+el mismo envío. Cada carga recibe un sujeto opaco nuevo. Confirmar el empleado,
+su referencia y el registro de auditoría es una sola transacción local. Las
+llamadas a CompreFace quedan fuera de esa transacción. No se guarda la foto en
+`face_operations`, que tiene acceso administrativo y conserva el estado, las
+referencias, el actor, los intentos y el último error operativo.
+
+- **Diagnóstico → Verificar** comprueba el par exacto en el motor sin descargar la
+  foto. «Registrado localmente» no equivale a «Verificado». «Pendiente» significa
+  que falta una referencia; «Desincronizado», que el motor no confirmó el par.
+- **Reconciliar** busca la referencia del envío original en el motor sin volver a
+  subir una foto. Si no se conoce el resultado, no se acepta otra carga para el
+  mismo legajo o empleado mientras esté pendiente. Tras un minuto y una consulta
+  sin imágenes, un admin puede descartar ese envío y empezar otro. El envío
+  descartado nunca se vincula: si aparece posteriormente, se limpia desde el
+  mismo diagnóstico. Una respuesta ambigua requiere revisión operativa.
+- Al reemplazar o retirar un vínculo, primero se cambia la ficha local. Si falla
+  el borrado en el motor, queda una limpieza pendiente que se puede reintentar
+  desde el panel. El reintento solo apunta a la referencia retirada y trata una
+  respuesta de inexistencia como éxito. Nunca borra la imagen recién confirmada.
+- Cambiar manualmente el sujeto sin ID elimina el vínculo local, no una imagen
+  remota. Solo un par verificado permite fichar; la reasignación queda auditada.
+- Los fichajes con cámara mantienen su clave por terminal e intención; la
+  marcación manual la mantiene por administrador, empleado y motivo. Repetir
+  por pérdida de respuesta no genera otra asistencia; una marcación nueva usa
+  una clave nueva. No cambia la política laboral para ingresos repetidos.

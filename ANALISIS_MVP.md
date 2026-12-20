@@ -77,6 +77,14 @@ Definir con la empresa finalidad, información a empleados, alternativa no biom�
 
 ## 2. Integridad entre PostgreSQL y CompreFace
 
+### Implementación
+
+- ✅ Reserva antes de enviar y confirmación de empleado, vínculo y auditoría en una sola transacción. La misma solicitud no vuelve a subir la captura.
+- ✅ El reemplazo conserva la referencia nueva si falla el borrado anterior. La limpieza queda visible y permite reintentos.
+- ✅ La reasignación requiere un par verificado o invalida la imagen anterior; registra al administrador y distingue estado local, verificado, pendiente y desincronizado.
+- ✅ Marcación manual y facial con claves acotadas por operador o terminal; se comprueba la intención y se reutiliza el mismo evento tras una pérdida de respuesta.
+- ⏳ Validar con el motor y las tablets reales antes de un piloto. Las pruebas automatizadas simulan fallos del motor sin utilizar datos biométricos reales.
+
 **P0 · La operación debe poder recuperarse ante un fallo parcial.** Hay migraciones transaccionales y un intento de compensación en el alta. Las escrituras habituales de empleado y auditoría utilizan consultas independientes. La corrección depende del momento en que falla cada operación.
 
 | Operación y evidencia | Resultado posible | Cambio y prueba de aceptación |

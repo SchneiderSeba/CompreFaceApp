@@ -92,3 +92,14 @@ permite usar las cookies first-party `Secure`, `HttpOnly` y `SameSite=Lax` sin h
 cookies de terceros. Las rutas de navegación del panel permanecen en la SPA. No
 habilitar `TRUST_PROXY_HOPS` sin verificar primero la cadena de proxies; las cuotas
 por IP pueden compartirse detrás del proxy en el piloto, además de la cuota por terminal.
+
+### Diagnóstico y reintentos de operaciones faciales
+
+En **Administración → Empleados → Diagnóstico de sincronización**, «Verificar»
+consulta el motor sin descargar fotos y «Reconciliar» reintenta confirmar o
+limpiar una operación existente sin volver a subir la captura. Si el resultado
+del alta sigue desconocido y el motor no encuentra ninguna imagen, un admin
+puede descartar el envío; aparecerá como descartado para controlar capturas
+tardías. La ficha solo se vuelve a habilitar con un vínculo confirmado.
+En alta, reemplazo y marcación, reintentar conserva la clave de la misma acción.
+No es necesario volver a tomar una foto para reconciliar una operación pendiente.

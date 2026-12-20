@@ -115,7 +115,12 @@ export async function addCapturedFace(image, name) {
 
 export async function deleteCapturedFace(imageId) {
   if (!imageId) return;
-  await requestCompreFace(`/api/v1/recognition/faces/${encodeURIComponent(imageId)}`, { method: 'DELETE' });
+  try {
+    await requestCompreFace(`/api/v1/recognition/faces/${encodeURIComponent(imageId)}`, { method: 'DELETE' });
+  } catch (error) {
+    // A previous attempt may have completed even if its response was lost.
+    if (error.upstreamStatus !== 404) throw error;
+  }
 }
 
 export async function recognizFace(image, signal) {
@@ -152,4 +157,19 @@ export async function verifyFaceLink({ subject, imageId }, signal) {
     if (error.upstreamStatus === 404) return false;
     throw error;
   }
+}
+
+// Compare only metadata in the unique subject allocated before the upload.
+export async function inspectFaceSubject(subject, signal) {
+  const response = await requestCompreFace('/api/v1/recognition/faces', {
+    params: { subject, page: 0, size: 2 }, signal
+  });
+  const { faces, total_elements: total, total_pages: pages, page_number: page } = response ?? {};
+  if (page !== 0 || !Array.isArray(faces)) throw serviceError('recognition_unavailable', 502);
+  if (total === 0 && (pages === 0 || pages === 1) && faces.length === 0) return { state: 'empty' };
+  if (total === 1 && pages === 1 && faces.length === 1 && faces[0].subject === subject
+      && /^[A-Za-z0-9_-]{1,128}$/.test(faces[0].image_id ?? '')) {
+    return { state: 'found', imageId: faces[0].image_id };
+  }
+  return { state: 'ambiguous' };
 }

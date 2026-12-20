@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { createFaceOperationStore, faceOperationSchema } from './src/face-operation-store.js';
+import { AppError } from './src/http-errors.js';
 import { createKioskStore } from './src/kiosk-store.js';
 import {
   adminCredentialsConfigured, hashSessionToken, sessionToken, sessionView,
@@ -376,25 +378,12 @@ export function getEmployeeBySubject(subject) {
   `).get(subject));
 }
 
-export function reassignEmployeeSubject({ employeeId, comprefaceSubject, comprefaceImageId = null }) {
-  const result = database.prepare(`
-    UPDATE empleados SET compreface_subject = ?, compreface_image_id = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `).run(comprefaceSubject, comprefaceImageId, employeeId);
-  return result.changes ? getEmployeeById(employeeId) : null;
-}
-
-export function updateEmployeeFace({ id, comprefaceSubject, comprefaceImageId }) {
-  const result = database.prepare('UPDATE empleados SET compreface_subject = ?, compreface_image_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(comprefaceSubject, comprefaceImageId, id);
-  return result.changes ? getEmployeeById(id) : null;
-}
-
 export function getFaceDiagnostics() {
   return listEmployees().map((employee) => ({
     employee,
     subject: employee.comprefaceSubject,
-    imageId: null,
-    synchronization: employee.comprefaceSubject ? 'linked' : 'incomplete'
+    imageId: employee.comprefaceImageId,
+    synchronization: employee.comprefaceSubject && employee.comprefaceImageId ? 'registered' : 'pending'
   }));
 }
 
@@ -437,6 +426,17 @@ function attendanceTransaction(work) {
   }
 }
 
+database.exec(faceOperationSchema);
+
+export const faceOperationStore = createFaceOperationStore((work) => attendanceTransaction(() => {
+  const job = work();
+  let step = job.next();
+  while (!step.done) {
+    step = job.next(database.prepare(step.value.sql).all(...step.value.args));
+  }
+  return step.value;
+}));
+
 const attendanceDate = (value) => new Date(value.replace(' ', 'T') + 'Z').toISOString();
 
 export function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity, detectionProbability,
@@ -465,22 +465,30 @@ export function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity
   });
 }
 
-export function createManualCheckIn({ employeeId, reason, actorUserId }) {
+export function createManualCheckIn({ employeeId, reason, actorUserId, requestKey }) {
   const explanation = typeof reason === 'string' ? reason.trim() : '';
   if (!explanation || explanation.length > 240 || !Number.isSafeInteger(actorUserId) || actorUserId < 1) {
     throw Object.assign(new Error('invalid_manual_attendance'), { statusCode: 400 });
   }
+  const key = requestKey ? `manual-v1:${actorUserId}:${requestKey}` : null;
   return attendanceTransaction(() => {
     if (!database.prepare('SELECT id FROM empleados WHERE id = ? AND activo = 1').get(employeeId)) return null;
-    const row = database.prepare(`
-      INSERT INTO check_ins (empleado_id, method, manual_reason) VALUES (?, 'manual', ?)
-      RETURNING id, empleado_id, checked_in_at
-    `).get(employeeId, explanation);
-    database.prepare(`
+    const inserted = database.prepare(`
+      INSERT INTO check_ins (empleado_id, method, manual_reason, idempotency_key, event_ref)
+      VALUES (?, 'manual', ?, ?, ?) ON CONFLICT DO NOTHING
+      RETURNING id, empleado_id, checked_in_at, event_ref
+    `).get(employeeId, explanation, key, randomUUID());
+    const row = inserted ?? database.prepare(
+      "SELECT id, empleado_id, manual_reason, checked_in_at, event_ref FROM check_ins WHERE idempotency_key=? AND method='manual'"
+    ).get(key);
+    if (!inserted && (!row || row.empleado_id !== employeeId || row.manual_reason !== explanation)) {
+      throw new AppError('INCOMPATIBLE_REQUEST','La referencia corresponde a otro ingreso manual.',409);
+    }
+    if (inserted) database.prepare(`
       INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
       VALUES (?, 'employee.manual_check_in', 'employee', ?, ?)
     `).run(actorUserId, employeeId, JSON.stringify({ eventId: row.id }));
-    return { id: row.id, employeeId: row.empleado_id, checkedInAt: attendanceDate(row.checked_in_at) };
+    return { id: row.id, eventRef: row.event_ref, employeeId: row.empleado_id, checkedInAt: attendanceDate(row.checked_in_at) };
   });
 }
 

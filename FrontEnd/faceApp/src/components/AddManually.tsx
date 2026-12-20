@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, fileAsDataURL, isApiError } from '../api';
 import './AddManually.css';
 import type { CaptureResponse, Employee } from '../types';
@@ -20,6 +20,8 @@ export const AddManually: React.FC<AddManuallyProps> = ({
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [result, setResult] = useState<CaptureResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busy = useRef(false);
+  const attempt = useRef<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const handleApiError = useCallback((unknownError: unknown) => {
@@ -46,6 +48,7 @@ export const AddManually: React.FC<AddManuallyProps> = ({
   }, [loadEmployees, showEmployeeList]);
 
   const handleFile = async (file?: File) => {
+    attempt.current = null;
     setResult(null);
     setError(null);
     setImage('');
@@ -62,6 +65,9 @@ export const AddManually: React.FC<AddManuallyProps> = ({
 
   const submitEmployee = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (busy.current) return;
+    busy.current = true;
+    attempt.current ??= crypto.randomUUID();
     setLoading(true);
     setError(null);
     setResult(null);
@@ -71,7 +77,8 @@ export const AddManually: React.FC<AddManuallyProps> = ({
         name,
         employeeCode,
         image
-      }, { headers: { 'Idempotency-Key': crypto.randomUUID() } });
+      }, { headers: { 'Idempotency-Key': attempt.current } });
+      attempt.current = null;
       setResult(response.data);
       setName('');
       setEmployeeCode('');
@@ -79,8 +86,10 @@ export const AddManually: React.FC<AddManuallyProps> = ({
       if (response.data.employee) onEmployeeCreated?.(response.data.employee);
       if (showEmployeeList) await loadEmployees();
     } catch (unknownError) {
-      setError(handleApiError(unknownError));
+      setError(isApiError(unknownError) && unknownError.response?.status === 409
+        ? 'Revisá el legajo y Diagnóstico facial antes de volver a enviar.' : handleApiError(unknownError));
     } finally {
+      busy.current = false;
       setLoading(false);
     }
   };
@@ -99,13 +108,13 @@ export const AddManually: React.FC<AddManuallyProps> = ({
         <form className="employee-form" onSubmit={submitEmployee}>
           <label>
             Nombre completo
-            <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={120} />
+            <input value={name} disabled={loading} onChange={(event) => { attempt.current = null; setName(event.target.value); }} required maxLength={120} />
           </label>
           <label>
             Legajo
             <input
               value={employeeCode}
-              onChange={(event) => setEmployeeCode(event.target.value.toUpperCase())}
+              disabled={loading} onChange={(event) => { attempt.current = null; setEmployeeCode(event.target.value.toUpperCase()); }}
               placeholder="EMP-001"
               pattern="[A-Za-z0-9_-]{2,32}"
               required
@@ -115,6 +124,7 @@ export const AddManually: React.FC<AddManuallyProps> = ({
             Foto de referencia
             <input
               type="file"
+              disabled={loading}
               accept="image/jpeg,image/png"
               onChange={(event) => void handleFile(event.target.files?.[0])}
               required={!image}
