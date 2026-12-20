@@ -675,3 +675,43 @@ real; las páginas y el CSV conservan ese corte hasta volver a aplicar.
   `X-Report-Row-Count` indica el total contrastado. Una exportación toma una
   instantánea de lectura, escribe en un archivo temporal privado y desvinculado,
   y solo inicia la descarga si coincide el total. No conserva archivos de reporte.
+
+## Integridad de datos y auditoría
+
+- En **Reportes → Detalle de marcaciones → Anular**, un administrador deja un motivo de 1–240
+  caracteres. Se agrega un ajuste con fecha y autor; no se modifica ni se borra la marcación original.
+  Los cortes anteriores siguen viendo el original; a partir del ajuste, detalle, indicadores y CSV
+  lo excluyen. La ficha muestra el conteo vigente. No se crean retroactivamente nuevas marcaciones
+  ni se reasigna una marcación a otra persona mediante esta acción.
+- En **Empleados → ficha → Ver historial de cambios** se muestran fecha, actor cuando existe,
+  cambios de vigencia, operaciones faciales y anulaciones con motivo y hora del original. El nombre
+  del actor se resuelve desde su cuenta actual; no se guardan duplicados del nombre ni fotos en el historial.
+- Las sesiones administrativas guardan el hash y plazos de inactividad/absoluto en milisegundos
+  desde Unix epoch (en SQLite, el campo heredado de inactividad se lee como número). La
+  unicidad de la cuenta y la búsqueda usan la misma transformación `LOWER()` del motor.
+- El alta CSV no crea un sujeto ficticio. La referencia facial es opcional, de un solo rostro;
+  los sujetos heredados no se renombran y los diagnósticos distinguen fichas pendientes de las
+  vinculadas. El fichaje facial conserva terminal y versión de la regla; los campos que no
+  existían en registros antiguos permanecen nulos. Las puntuaciones nuevas deben estar entre 0
+  y 1. El servidor asigna la hora. Los puntajes heredados no se reescriben.
+- Una baja lógica conserva ID, legajo e historial. La fecha de creación de la ficha no es la fecha
+  de contratación. Las referencias de DB impiden borrar en cascada. No hay un botón de purga:
+  antes de habilitar uno, acordar plazos, exportación, auditoría y prueba de restauración.
+
+### Verificación de migración antes de desplegar
+
+La versión PostgreSQL `schema_v9_data_integrity` se ejecuta una vez con exclusión mutua al arrancar.
+Ensayar con una copia de producción y un respaldo probado, comprobando nombres de usuario que solo
+difieren en mayúsculas y referencias perdidas. Si se detectan nombres equivalentes, no se elige una
+cuenta automáticamente. Revisar `migration_history.details` para el conteo agregado de cuentas
+heredadas que coinciden con la ficha y las que requieren revisión; no se eliminan cuentas, columnas
+ni referencias heredadas hasta confirmar la reconciliación.
+
+`legacy_sqlite_v2` aplica solo a fuentes aún no importadas. Conserva bajas, evita asignar
+marcaciones cuando ID, legajo y sujeto dan resultados incompatibles y registra conteos separados
+de insertadas, omitidas y ambiguas. No repite `legacy_sqlite_v1` ni arregla asignaciones previas
+automáticamente. Una fuente SQLite con ajustes de asistencia requiere un procedimiento explícito
+que traslade también la auditoría; no se importa automáticamente para no reactivar marcaciones anuladas.
+La migración SQLite local reconstruye las dos tablas dentro de una transacción con chequeo de
+claves foráneas. Al desplegar sobre tablas grandes, revisar el tiempo de bloqueo de la validación
+de la FK y la creación de índices; evitar mezclar escritores de versiones distintas.

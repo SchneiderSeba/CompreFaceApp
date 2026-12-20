@@ -137,6 +137,22 @@ La [estructura PostgreSQL](database-postgres.js#L85) distingue credenciales, emp
 
 [El filtro por fecha](database-postgres.js#L570) transforma la columna por fila. Comparar directamente `checked_in_at` con los límites calculados. Medir con `EXPLAIN (ANALYZE, BUFFERS)` en datos representativos de prueba si aporta un índice por `(empleado_id, checked_in_at DESC, id DESC)`. Para auditoría por empleado, evaluar `(entity_type, entity_id, created_at DESC)`. Evitar agregados persistentes o particiones hasta observar un problema real.
 
+
+**Implementación del punto 4.** La ficha conserva un ID estable, registra cambios de vigencia con
+autor y admite un vínculo facial nulo. Se agregó la anulación auditada de marcaciones, sin editar el
+original, y la protección contra borrado en cascada. El reporte, el detalle y el CSV respetan el mismo
+corte para excluir anulaciones. Las migraciones toman un bloqueo transaccional, conservan las bajas y
+registran conteos de filas insertadas, omitidas y ambiguas. Ver [operación y límites](README.md#integridad-de-datos-y-auditoría).
+
+Medición local con `EXPLAIN (ANALYZE, BUFFERS)`, 125.000 marcaciones y 40.000 eventos
+de auditoría sintéticos. Con los índices compuestos, una página filtrada por empleado pasó de
+0,58 ms a 0,08 ms y el historial de ese empleado de 3,08 ms a 0,05 ms en una ejecución con caché
+caliente. Son resultados de la base desechable, no de producción.
+
+**Pendiente de operación:** reconciliar las cuentas heredadas antes de retirar datos duplicados,
+ensayar el cambio con una copia de producción antes de fusionar y definir una política de purga y
+archivo. La fecha de creación de una ficha no equivale al alta laboral.
+
 ## 5. Código, dependencias y rendimiento
 
 ### Separar decisiones de negocio de transporte y almacenamiento

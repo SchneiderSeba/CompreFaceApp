@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, API_URL, fileAsDataURL, isApiError } from '../api';
 import { KioskAdmin } from './KioskAdmin';
 import { ManualCheckIn } from './ManualCheckIn';
+import { EmployeeAudit } from './EmployeeAudit';
 import { AttendanceReports } from './AttendanceReports';
 import { AddManually } from './AddManually';
 import type { AuthUser, Employee, FaceDiagnostic, FaceOperation } from '../types';
@@ -38,6 +39,7 @@ export function AdminDashboard({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
+  const [showAudit,setShowAudit] = useState(false);
   const [editName, setEditName] = useState('');
   const [editCode, setEditCode] = useState('');
   const [saving, setSaving] = useState(false);
@@ -109,11 +111,12 @@ export function AdminDashboard({
   }, [selectedEmployee]);
 
   const openEmployee = (employee: Employee) => {
+    setShowAudit(false);
     setSelectedEmployee(employee);
     setEditName(employee.displayName);
     setEditCode(employee.employeeCode);
     setEditError(null);
-    setDiagnosticSubject(employee.comprefaceSubject);
+    setDiagnosticSubject(employee.comprefaceSubject ?? '');
     replaceAttempt.current = null;
     setReplaceNeedsRetry(false);
   };
@@ -399,7 +402,7 @@ export function AdminDashboard({
                   <tbody>{diagnostics.map((diagnostic) => (
                     <tr key={diagnostic.employee.id}>
                       <td>{diagnostic.employee.displayName}</td>
-                      <td><input aria-label={`Subject de ${diagnostic.employee.displayName}`} value={diagnosticEmployeeId === diagnostic.employee.id ? diagnosticSubject : diagnostic.subject} onChange={(event) => { if (diagnosticEmployeeId !== diagnostic.employee.id) setDiagnosticImage(''); setDiagnosticEmployeeId(diagnostic.employee.id); setDiagnosticSubject(event.target.value); }} /></td>
+                      <td><input aria-label={`Subject de ${diagnostic.employee.displayName}`} value={diagnosticEmployeeId === diagnostic.employee.id ? diagnosticSubject : (diagnostic.subject ?? '')} onChange={(event) => { if (diagnosticEmployeeId !== diagnostic.employee.id) setDiagnosticImage(''); setDiagnosticEmployeeId(diagnostic.employee.id); setDiagnosticSubject(event.target.value); }} /></td>
                       <td>{diagnosticEmployeeId === diagnostic.employee.id
                         ? <input aria-label={`Nuevo ID de imagen de ${diagnostic.employee.displayName}`} value={diagnosticImage} onChange={(event) => setDiagnosticImage(event.target.value)} />
                         : diagnostic.imageId || '—'}</td>
@@ -427,7 +430,7 @@ export function AdminDashboard({
               <label>Nombre completo<input value={editName} maxLength={120} required onChange={(event) => setEditName(event.target.value)} /></label>
               <label>Legajo<input value={editCode} pattern="[A-Za-z0-9_-]{2,32}" required onChange={(event) => setEditCode(event.target.value.toUpperCase())} /></label>
               <div className="employee-readonly-grid">
-                <div><span>Referencia facial</span><strong>{selectedEmployee.comprefaceSubject}</strong></div>
+                <div><span>Referencia facial</span><strong>{selectedEmployee.comprefaceSubject ?? 'Sin vínculo'}</strong></div>
                 <div><span>Check-ins</span><strong>{selectedEmployee.checkInCount}</strong></div>
                 <div><span>Último ingreso</span><strong>{formatDateTime(selectedEmployee.lastCheckInAt)}</strong></div>
                 <div><span>Registrado</span><strong>{formatDateTime(selectedEmployee.createdAt)}</strong></div>
@@ -440,6 +443,9 @@ export function AdminDashboard({
                 <button className="primary-action" disabled={saving || !editName.trim() || !editCode.trim()}>{saving ? 'Guardando…' : 'Guardar cambios'}</button>
               </div>
             </form>
+            <button type="button" className="secondary-action" aria-expanded={showAudit}
+              onClick={()=>setShowAudit(value=>!value)}>{showAudit ? 'Ocultar historial' : 'Ver historial de cambios'}</button>
+            {showAudit && <EmployeeAudit key={selectedEmployee.id} employeeId={selectedEmployee.id} onUnauthorized={onUnauthorized}/>}
           </section>
         </div>
       )}

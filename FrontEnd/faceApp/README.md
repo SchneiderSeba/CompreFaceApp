@@ -113,3 +113,11 @@ de referencia de la sede. **Descargar CSV completo** incluye todas las filas
 del período, no solo las de la página visible. Las etiquetas «primer ingreso
 después de hora» y «sin marcación» son descriptivas; no representan turnos,
 tardanzas justificadas o ausencias.
+
+### Auditoría de empleados y correcciones
+
+En `/admin/charts`, la acción **Anular** pide un motivo y refresca el mismo período con un corte
+nuevo después de guardar. La marcación original no se borra. La ficha del empleado ofrece
+**Ver historial de cambios** con fechas, actores y motivos; si no había un actor registrado,
+se indica explícitamente. Las fichas sin rostro muestran **Sin vínculo** y siguen habilitadas
+para la marcación manual mientras estén activas.

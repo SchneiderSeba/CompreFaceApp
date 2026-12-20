@@ -28,6 +28,29 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
   const [result,setResult] = useState<AttendanceReport | null>(null);
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(true);
+  const [adjustment,setAdjustment] = useState<{id:number;label:string}|null>(null);
+  const [reason,setReason] = useState('');
+  const [saving,setSaving] = useState(false);
+  const [adjustmentError,setAdjustmentError] = useState('');
+  const [notice,setNotice] = useState('');
+
+  const saveAdjustment = async (event:React.FormEvent) => {
+    event.preventDefault();
+    if (!adjustment || !reason.trim() || saving || busy) return;
+    setSaving(true);setAdjustmentError('');setNotice('');
+    try {
+      await api.post('/api/admin/check-ins/'+adjustment.id+'/void',{reason:reason.trim()});
+      setNotice('Marcación anulada. El original y el motivo se conservan en el historial del empleado.');
+      setAdjustment(null);setBusy(true);setQuery(previous=>({filters:previous.filters,page:previous.page}));
+    } catch (error) {
+      if (isApiError(error) && error.response?.status===401) onUnauthorized();
+      else if (isApiError(error) && error.response?.status===409) {
+        setNotice('La marcación ya se había anulado. Se actualizó el reporte.');
+        setAdjustment(null);setBusy(true);setQuery(previous=>({filters:previous.filters,page:previous.page}));
+      } else setAdjustmentError('No se pudo anular la marcación. Revisá el motivo e intentá otra vez.');
+    } finally { setSaving(false); }
+  };
+
 
   useEffect(()=>{
     const request=new AbortController();
@@ -60,7 +83,7 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
   const maxDaily=Math.max(1,...(summary?.chart.map(row=>row.count) || []));
   const maxEmployee=Math.max(1,...(result?.employeeActivity.map(row=>row.count) || []));
   const pageTo=(page:number)=>{
-    if (summary) { setBusy(true);setQuery(previous=>({...previous,page,asOf:summary.period.asOf})); }
+    if (summary) { setAdjustment(null);setBusy(true);setQuery(previous=>({...previous,page,asOf:summary.period.asOf})); }
   };
   const filterChanged=Object.keys(draft).some(k=>draft[k as keyof Filters]!==query.filters[k as keyof Filters]);
   const csvUrl = summary && !busy && !error && !filterChanged
@@ -76,7 +99,7 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
       </div>
       <form className="filter-row" onSubmit={(event)=>{
         event.preventDefault();
-        if (!invalidRange) { setBusy(true);setQuery({filters:draft,page:1}); }
+        if (!invalidRange && !saving) { setAdjustment(null);setBusy(true);setQuery({filters:draft,page:1}); }
       }}>
         <label>Período<select value={draft.period} onChange={(e)=>setDraft({...draft,period:e.target.value as Period})}>
           {Object.entries(periods).map(([key,title])=><option key={key} value={key}>{title}</option>)}
@@ -90,7 +113,7 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
             {employee.displayName} · {employee.employeeCode}
           </option>)}
         </select></label>
-        <button className="primary-action" type="submit" disabled={invalidRange || busy}>Aplicar filtros</button>
+        <button className="primary-action" type="submit" disabled={invalidRange || busy || saving}>Aplicar filtros</button>
       </form>
       {draft.period==='range' && <p className="report-note">Ambas fechas se incluyen. Máximo: 366 días.</p>}
       {busy && <p role="status">Cargando reporte…</p>}
@@ -136,17 +159,30 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
       </section>
       <section className="dashboard-panel recent-panel">
         <div className="panel-heading"><div><p className="app-kicker">Historial filtrado</p><h3>Detalle de marcaciones</h3></div><span>{history.total} registros</span></div>
+        {notice && <p role="status">{notice}</p>}
+        {adjustment && <form className="attendance-adjustment" onSubmit={saveAdjustment}>
+          <strong>Anular la marcación de {adjustment.label}</strong>
+          <p>Se quitará de los reportes nuevos sin borrar la marcación original. Esta acción queda auditada.</p>
+          <label>Motivo de anulación<textarea required maxLength={240} value={reason} disabled={saving} onChange={(e)=>setReason(e.target.value)}/></label>
+          {adjustmentError && <p role="alert">{adjustmentError}</p>}
+          <div className="modal-actions"><button type="button" className="secondary-action" disabled={saving} onClick={()=>setAdjustment(null)}>Cancelar</button>
+            <button type="submit" className="danger-action" disabled={saving || !reason.trim()}>Confirmar anulación</button></div>
+        </form>}
         {history.items.length===0 ? <p className="admin-empty">No hay registros para los filtros seleccionados.</p> :
           <div className="recent-list">{history.items.map(item=><div key={item.id}>
             <span className="employee-avatar">{item.displayName.charAt(0).toUpperCase()}</span>
             <span><strong>{item.displayName}</strong><small>{item.employeeCode} · {formattedInstant(item.checkedInAt)}</small></span>
             <b>{item.similarity==null ? '—' : `${(item.similarity*100).toFixed(1)}%`}</b>
             <small>{method(item.method)} · Detección: {item.detectionProbability==null ? '—' : `${(item.detectionProbability*100).toFixed(1)}%`}</small>
+            <button type="button" className="secondary-action report-void" disabled={!!adjustment || saving || filterChanged}
+              aria-label={`Anular marcación de ${item.displayName}, ${formattedInstant(item.checkedInAt)}`}
+              onClick={()=>{setReason('');setNotice('');setAdjustmentError('');
+                setAdjustment({id:item.id,label:item.displayName+' · '+formattedInstant(item.checkedInAt)});}}>Anular</button>
           </div>)}</div>}
         <div className="modal-actions">
-          <button type="button" className="secondary-action" disabled={history.page<=1 || filterChanged} onClick={()=>pageTo(history.page-1)}>Anterior</button>
+          <button type="button" className="secondary-action" disabled={history.page<=1 || filterChanged || saving} onClick={()=>pageTo(history.page-1)}>Anterior</button>
           <span>Página {history.page} de {Math.max(1,Math.ceil(history.total/history.pageSize))}</span>
-          <button type="button" className="secondary-action" disabled={history.page*history.pageSize>=history.total || filterChanged} onClick={()=>pageTo(history.page+1)}>Siguiente</button>
+          <button type="button" className="secondary-action" disabled={history.page*history.pageSize>=history.total || filterChanged || saving} onClick={()=>pageTo(history.page+1)}>Siguiente</button>
         </div>
       </section>
     </>}

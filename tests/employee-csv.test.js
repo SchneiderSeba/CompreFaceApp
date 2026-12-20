@@ -25,7 +25,7 @@ test('accepts UTF-8 BOM, semicolon, quoted punctuation and leading zeroes; class
   assert.deepEqual(events, ['EMPLOYEE_IMPORT_WRITE_FAILED']);
   assert.deepEqual(calls.map((r) => r.employeeCode), ['001', 'A02', 'A05']);
   const { comprefaceSubject, ...firstEmployee } = calls[0];
-  assert.match(comprefaceSubject, /^pending_[0-9a-f-]{36}$/);
+  assert.equal(comprefaceSubject,null);
   assert.deepEqual(firstEmployee, {
     displayName: 'Pérez, Ana', employeeCode: '001', comprefaceImageId: null, actorUserId: 7
   });

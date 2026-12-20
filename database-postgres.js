@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { assertAttendanceScores, attendanceRuleVersion, auditView } from './src/data-integrity.js';
 import { createReportStore } from './src/report-store.js';
 import { reportConfiguration } from './src/report-period.js';
 import { createFaceOperationStore, faceOperationSchema } from './src/face-operation-store.js';
@@ -59,10 +60,7 @@ function publicUser(row) {
     id: Number(row.id),
     username: row.username,
     displayName: row.display_name,
-    employeeCode: row.employee_code,
     role: row.role,
-    comprefaceSubject: row.compreface_subject,
-    comprefaceImageId: row.compreface_image_id || null,
     createdAt: serializedDate(row.created_at)
   };
 }
@@ -89,10 +87,11 @@ const employeeWithActivitySelect = `
     MAX(check_ins.checked_in_at) AS last_check_in_at
   FROM empleados
   LEFT JOIN check_ins ON check_ins.empleado_id = empleados.id
+    AND NOT EXISTS (SELECT 1 FROM attendance_voids v WHERE v.check_in_id=check_ins.id)
 `;
 
-async function createSchema() {
-  await database.query(`
+async function createSchema(client) {
+  await client.query(`
     CREATE TABLE IF NOT EXISTS users (
       id BIGSERIAL PRIMARY KEY,
       username TEXT UNIQUE,
@@ -162,7 +161,7 @@ async function createSchema() {
   `);
 }
 
-async function applySchemaMigrations() {
+async function applySchemaMigrations(client) {
   const migrations = [
     ['schema_v2_idempotency', async (client) => {
       await client.query('ALTER TABLE empleados ADD COLUMN IF NOT EXISTS idempotency_key TEXT');
@@ -206,23 +205,59 @@ async function applySchemaMigrations() {
       await client.query('ALTER TABLE check_ins ADD COLUMN IF NOT EXISTS manual_reason TEXT');
       await client.query('ALTER TABLE check_ins ADD COLUMN IF NOT EXISTS event_ref TEXT');
       await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_check_ins_event_ref ON check_ins(event_ref) WHERE event_ref IS NOT NULL');
+    }],
+    ['schema_v9_data_integrity', async (client) => {
+      // A collision isn't proof that either credential is safe to remove.
+      const duplicateNames = await client.query(`SELECT 1 FROM users WHERE username IS NOT NULL
+        GROUP BY LOWER(username) HAVING COUNT(*)>1 LIMIT 1`);
+      if (duplicateNames.rowCount) throw new Error('Migración detenida: hay usuarios con nombres equivalentes. Revisá las cuentas existentes.');
+      await client.query("CREATE UNIQUE INDEX users_username_folded ON users (LOWER(username)) WHERE username IS NOT NULL");
+      await client.query(`
+        ALTER TABLE empleados ALTER COLUMN compreface_subject DROP NOT NULL;
+        UPDATE empleados SET deactivated_at=NULL WHERE activo AND deactivated_at IS NOT NULL;
+        UPDATE empleados SET deactivated_at=updated_at WHERE NOT activo AND deactivated_at IS NULL;
+        ALTER TABLE empleados ADD CONSTRAINT employee_active_timestamp
+          CHECK (activo = (deactivated_at IS NULL));
+        ALTER TABLE empleados ADD CONSTRAINT employee_face_pair
+          CHECK (compreface_image_id IS NULL OR NULLIF(compreface_subject,'') IS NOT NULL) NOT VALID;
+        ALTER TABLE check_ins DROP CONSTRAINT check_ins_empleado_id_fkey;
+        ALTER TABLE check_ins ADD CONSTRAINT check_ins_empleado_id_fkey FOREIGN KEY(empleado_id) REFERENCES empleados(id) ON DELETE RESTRICT;
+        ALTER TABLE check_ins ADD COLUMN kiosk_id TEXT, ADD COLUMN rule_version TEXT;
+        ALTER TABLE check_ins ADD CONSTRAINT check_ins_scores_range CHECK (
+          (similarity IS NULL OR similarity BETWEEN 0 AND 1) AND
+          (detection_probability IS NULL OR detection_probability BETWEEN 0 AND 1)) NOT VALID;
+        CREATE TABLE attendance_voids (
+          check_in_id BIGINT PRIMARY KEY REFERENCES check_ins(id) ON DELETE RESTRICT,
+          actor_user_id BIGINT NOT NULL REFERENCES users(id),
+          reason TEXT NOT NULL CHECK (LENGTH(reason) BETWEEN 1 AND 240),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT date_trunc('milliseconds',clock_timestamp())
+        );
+        CREATE INDEX idx_audit_log_entity_recent ON audit_log(entity_type,entity_id,created_at DESC,id DESC);
+        DROP INDEX IF EXISTS idx_empleados_compreface_subject;
+      `);
+      // Old installations may only have the partial index. Drop only the named
+      // migration index when an independent full UNIQUE constraint exists.
+      for (const table of ['empleados','check_ins']) {
+        const {rowCount} = await client.query(`SELECT 1 FROM pg_constraint c
+          JOIN pg_attribute a ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
+          WHERE c.conrelid=$1::regclass AND c.contype='u' AND a.attname='idempotency_key'`,[table]);
+        if (rowCount) await client.query(`DROP INDEX IF EXISTS idx_${table}_idempotency_key`);
+      }
+      const {rows:[legacyUsers]} = await client.query(`
+        SELECT COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM empleados e WHERE e.legajo=u.employee_code
+            AND e.compreface_subject IS NOT DISTINCT FROM u.compreface_subject
+            AND e.compreface_image_id IS NOT DISTINCT FROM u.compreface_image_id))::int AS matching
+        FROM users u WHERE role='employee'
+      `);
+      return {legacyUsers:{matching:legacyUsers.matching,requiresReview:legacyUsers.total-legacyUsers.matching}};
     }]
   ];
   for (const [migrationKey, apply] of migrations) {
-    const existing = await database.query('SELECT 1 FROM migration_history WHERE migration_key = $1 LIMIT 1', [migrationKey]);
+    const existing = await client.query('SELECT 1 FROM migration_history WHERE migration_key = $1 LIMIT 1', [migrationKey]);
     if (existing.rowCount) continue;
-    const client = await database.connect();
-    try {
-      await client.query('BEGIN');
-      await apply(client);
-      await client.query('INSERT INTO migration_history (migration_key, details) VALUES ($1, $2)', [migrationKey, JSON.stringify({ version: migrationKey })]);
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+    const details = await apply(client);
+    await client.query('INSERT INTO migration_history (migration_key, details) VALUES ($1, $2)', [migrationKey, JSON.stringify({version:migrationKey,...details})]);
   }
 }
 
@@ -232,111 +267,101 @@ function sqliteTableExists(legacy, tableName) {
   `).get(tableName));
 }
 
-async function migrateLegacySqlite() {
+async function migrateLegacySqlite(client) {
   if (legacyDatabasePath === ':memory:' || !fs.existsSync(legacyDatabasePath)) return;
-  const migrationKey = 'legacy_sqlite_v1';
-  const migrated = await database.query(
-    'SELECT 1 FROM migration_history WHERE migration_key = $1 LIMIT 1',
-    [migrationKey]
+  const migrated = await client.query(
+    "SELECT 1 FROM migration_history WHERE migration_key IN ('legacy_sqlite_v1','legacy_sqlite_v2')"
   );
   if (migrated.rowCount) return;
 
+  await client.query('LOCK TABLE empleados,check_ins IN SHARE ROW EXCLUSIVE MODE');
   const legacy = new DatabaseSync(legacyDatabasePath, { readOnly: true });
-  const client = await database.connect();
+  const counts = { employees: {inserted:0, skipped:0, ambiguous:0}, checkIns: {inserted:0, skipped:0, ambiguous:0} };
   try {
-    const employees = sqliteTableExists(legacy, 'empleados')
-      ? legacy.prepare('SELECT * FROM empleados ORDER BY id').all()
-      : [];
-    const checkIns = sqliteTableExists(legacy, 'check_ins')
-      ? legacy.prepare('SELECT * FROM check_ins ORDER BY id').all()
-      : [];
-
-    await client.query('BEGIN');
+    legacy.exec('BEGIN');
+    if (sqliteTableExists(legacy,'attendance_voids') && legacy.prepare('SELECT 1 FROM attendance_voids LIMIT 1').get()) {
+      throw new Error('La fuente SQLite contiene ajustes de asistencia. Deben migrarse junto con la auditoría mediante un procedimiento validado.');
+    }
+    const employees = sqliteTableExists(legacy,'empleados') ? legacy.prepare('SELECT * FROM empleados ORDER BY id').all() : [];
+    const marks = sqliteTableExists(legacy,'check_ins') ? legacy.prepare('SELECT * FROM check_ins ORDER BY id').all() : [];
     const employeeIdMap = new Map();
-
+    const ambiguous = new Set();
     for (const employee of employees) {
-      const inserted = await client.query(`
-        INSERT INTO empleados (
-          id, nombre_completo, legajo, compreface_subject, compreface_image_id, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ON CONFLICT DO NOTHING
-        RETURNING id
-      `, [
-        Number(employee.id), employee.nombre_completo, employee.legajo,
-        employee.compreface_subject, employee.compreface_image_id,
-        employee.created_at, employee.updated_at || employee.created_at
-      ]);
-
-      let postgresId = inserted.rows[0]?.id;
-      if (!postgresId) {
-        const existing = await client.query(
-          'SELECT id FROM empleados WHERE legajo = $1 OR compreface_subject = $2 LIMIT 1',
-          [employee.legajo, employee.compreface_subject]
-        );
-        postgresId = existing.rows[0]?.id;
+      const {id, nombre_completo:name, legajo:code, compreface_subject:subject, compreface_image_id:image} = employee;
+      if (!name || !code || (!subject && image)) { counts.employees.ambiguous++; ambiguous.add(id); continue; }
+      const active = employee.activo !== 0;
+      const {rows: matches} = await client.query(
+        'SELECT id,legajo,compreface_subject,compreface_image_id,activo FROM empleados WHERE id=$1 OR legajo=$2 OR compreface_subject=$3',
+        [id,code,subject]);
+      if (matches.length) {
+        const [match] = matches;
+        if (matches.length === 1 && match.legajo === code && match.compreface_subject === subject && match.compreface_image_id === image && match.activo === active &&
+            (subject != null || Number(match.id) === id)) {
+          employeeIdMap.set(id,match.id);
+          counts.employees.skipped++;
+        } else { ambiguous.add(id); counts.employees.ambiguous++; }
+        continue;
       }
-      if (postgresId) employeeIdMap.set(Number(employee.id), Number(postgresId));
+      const updated = employee.updated_at || employee.created_at;
+      await client.query(`INSERT INTO empleados(id,nombre_completo,legajo,compreface_subject,compreface_image_id,created_at,updated_at,activo,deactivated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[id,name,code,subject,image,employee.created_at,updated,active,
+        active ? null : employee.deactivated_at || updated]);
+      employeeIdMap.set(id,id);
+      counts.employees.inserted++;
+    }
+    for (const mark of marks) {
+      const employeeId = employeeIdMap.get(mark.empleado_id);
+      if (!employeeId) { counts.checkIns[ambiguous.has(mark.empleado_id) ? 'ambiguous' : 'skipped']++; continue; }
+      const {id,similarity,detection_probability:probability,checked_in_at:instant,
+        method=null, manual_reason=null,event_ref=null,idempotency_key=null,kiosk_id=null,rule_version=null} = mark;
+      if ([similarity,probability].some(value => value!=null && (!Number.isFinite(value) || value<0 || value>1))) {
+        counts.checkIns.ambiguous++; continue;
+      }
+      const {rowCount} = await client.query(`INSERT INTO check_ins
+        (id,empleado_id,similarity,detection_probability,checked_in_at,method,manual_reason,event_ref,idempotency_key,kiosk_id,rule_version)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
+        [id,employeeId,similarity,probability,instant,method,manual_reason,event_ref,idempotency_key,kiosk_id,rule_version]);
+      if (rowCount) counts.checkIns.inserted++;
+      else {
+        const exact = await client.query(`SELECT 1 FROM check_ins WHERE id=$1 AND empleado_id=$2 AND checked_in_at=$3
+          AND similarity IS NOT DISTINCT FROM $4 AND detection_probability IS NOT DISTINCT FROM $5
+          AND method IS NOT DISTINCT FROM $6 AND event_ref IS NOT DISTINCT FROM $7 AND idempotency_key IS NOT DISTINCT FROM $8
+          AND manual_reason IS NOT DISTINCT FROM $9 AND kiosk_id IS NOT DISTINCT FROM $10 AND rule_version IS NOT DISTINCT FROM $11`,
+          [id,employeeId,instant,similarity,probability,method,event_ref,idempotency_key,manual_reason,kiosk_id,rule_version]);
+        counts.checkIns[exact.rowCount ? 'skipped' : 'ambiguous']++;
+      }
     }
 
-    for (const checkIn of checkIns) {
-      const employeeId = employeeIdMap.get(Number(checkIn.empleado_id));
-      if (!employeeId) continue;
-      await client.query(`
-        INSERT INTO check_ins (id, empleado_id, similarity, detection_probability, checked_in_at)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (id) DO NOTHING
-      `, [
-        Number(checkIn.id), employeeId, checkIn.similarity,
-        checkIn.detection_probability, checkIn.checked_in_at
-      ]);
+    for (const table of ['empleados','check_ins']) {
+      if (!counts[table==='empleados' ? 'employees' : 'checkIns'].inserted) continue;
+      await client.query(`SELECT setval(pg_get_serial_sequence('${table}','id'),
+        GREATEST((SELECT last_value FROM ${table}_id_seq),(SELECT MAX(id) FROM ${table})))`);
     }
-
-    for (const table of ['empleados', 'check_ins']) {
-      await client.query(`
-        SELECT setval(
-          pg_get_serial_sequence('${table}', 'id'),
-          COALESCE((SELECT MAX(id) FROM ${table}), 1),
-          EXISTS(SELECT 1 FROM ${table})
-        )
-      `);
-    }
-    await client.query(
-      'INSERT INTO migration_history (migration_key, details) VALUES ($1, $2)',
-      [migrationKey, JSON.stringify({ employees: employees.length, checkIns: checkIns.length })]
-    );
-    await client.query('COMMIT');
-    console.log(`✅ Migración SQLite → PostgreSQL: ${employees.length} empleados y ${checkIns.length} check-ins.`);
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-    legacy.close();
-  }
+    await client.query('INSERT INTO migration_history(migration_key,details) VALUES ($1,$2)',
+      ['legacy_sqlite_v2', JSON.stringify(counts)]);
+    console.log('Migración SQLite → PostgreSQL:',JSON.stringify(counts));
+  } finally { legacy.close(); }
 }
 
-async function seedAdmin() {
+async function seedAdmin(client) {
   const username = process.env.ADMIN_USERNAME?.trim();
   const password = process.env.ADMIN_PASSWORD;
   const displayName = process.env.ADMIN_DISPLAY_NAME?.trim() || 'Administrador';
 
   if (!username || !password) {
-    await database.query('DELETE FROM sessions');
+    await client.query('DELETE FROM sessions');
     adminConfiguration.issue = 'missing_credentials';
     console.warn('⚠️ Administración deshabilitada: configura ADMIN_USERNAME y ADMIN_PASSWORD.');
     return;
   }
   if (password.length < 12) {
-    await database.query('DELETE FROM sessions');
+    await client.query('DELETE FROM sessions');
     adminConfiguration.issue = 'weak_password';
     console.warn('⚠️ Administración deshabilitada: ADMIN_PASSWORD debe tener al menos 12 caracteres.');
     return;
   }
 
-  const client = await database.connect();
-  try {
-    await client.query('BEGIN');
-    const existing = await client.query("SELECT * FROM users WHERE role = 'admin' ORDER BY id LIMIT 1 FOR UPDATE");
+  const existing = await client.query("SELECT id,username,password_hash FROM users WHERE role = 'admin' ORDER BY id LIMIT 1 FOR UPDATE");
     const admin = existing.rows[0];
     if (admin) {
       const passwordChanged = !verifyPassword(password, admin.password_hash);
@@ -351,21 +376,23 @@ async function seedAdmin() {
         VALUES ($1, $2, $3, 'admin')
       `, [username, hashPassword(password), displayName]);
     }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
   adminConfiguration.configured = true;
   adminConfiguration.issue = null;
 }
 
-await createSchema();
-await applySchemaMigrations();
-await migrateLegacySqlite();
-await seedAdmin();
+const startup = await database.connect();
+try {
+  await startup.query('BEGIN');
+  await startup.query('SELECT pg_advisory_xact_lock(1178682181, 1802072180)');
+  await createSchema(startup);
+  await applySchemaMigrations(startup);
+  await migrateLegacySqlite(startup);
+  await seedAdmin(startup);
+  await startup.query('COMMIT');
+} catch (error) {
+  await startup.query('ROLLBACK');
+  throw error;
+} finally { startup.release(); }
 console.log('✅ Base de datos inicializada con PostgreSQL.');
 
 export async function findAdminByUsername(username) {
@@ -437,17 +464,21 @@ export async function createEmployee({ displayName, employeeCode, comprefaceSubj
   return createEmployeeWithIdempotency({ displayName, employeeCode, comprefaceSubject, comprefaceImageId });
 }
 
-export async function createEmployeeWithIdempotency({ displayName, employeeCode, comprefaceSubject, comprefaceImageId, idempotencyKey, actorUserId = null }) {
-  if (idempotencyKey) {
-    const existing = await database.query('SELECT id FROM empleados WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
-    if (existing.rowCount) return getEmployeeById(existing.rows[0].id);
-  }
-  const result = await database.query(`
-    INSERT INTO empleados (nombre_completo, legajo, compreface_subject, compreface_image_id, idempotency_key, created_by, updated_by)
-    VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id
-  `, [displayName, employeeCode, comprefaceSubject, comprefaceImageId, idempotencyKey || null, actorUserId]);
-  await recordAudit({ actorUserId, action: 'employee.created', entityId: result.rows[0].id, details: { employeeCode } });
-  return getEmployeeById(result.rows[0].id);
+export async function createEmployeeWithIdempotency({ displayName, employeeCode, comprefaceSubject = null,
+  comprefaceImageId = null, idempotencyKey, actorUserId = null }) {
+  const id = await attendanceTransaction(async client => {
+    const {rows:[created]} = await client.query(`
+      INSERT INTO empleados (nombre_completo,legajo,compreface_subject,compreface_image_id,idempotency_key,created_by,updated_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$6) ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id
+    `,[displayName,employeeCode,comprefaceSubject,comprefaceImageId,idempotencyKey || null,actorUserId]);
+    if (created) {
+      await recordAudit({actorUserId,action:'employee.created',entityId:created.id},client);
+      return created.id;
+    }
+    const {rows:[existing]} = await client.query('SELECT id FROM empleados WHERE idempotency_key=$1',[idempotencyKey]);
+    return existing.id;
+  });
+  return getEmployeeById(id);
 }
 
 export async function listEmployees() {
@@ -472,8 +503,8 @@ export async function listEmployeesPage({ search = '', active, sort = 'name', pa
   return { page: safePage, pageSize: safeSize, total: total.rows[0].total, employees: rows.rows.map(publicEmployee) };
 }
 
-async function recordAudit({ actorUserId, action, entityId, details }) {
-  await database.query('INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details) VALUES ($1, $2, $3, $4, $5)', [actorUserId || null, action, 'employee', entityId || null, JSON.stringify(details || {})]);
+async function recordAudit({ actorUserId, action, entityId, details }, client = database) {
+  await client.query('INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details) VALUES ($1, $2, $3, $4, $5)', [actorUserId || null, action, 'employee', entityId || null, JSON.stringify(details || {})]);
 }
 
 export async function getEmployeeBySubject(subject) {
@@ -490,6 +521,7 @@ export async function getFaceDiagnostics() {
     SELECT empleados.*, COUNT(check_ins.id) AS check_in_count,
       MAX(check_ins.checked_in_at) AS last_check_in_at
     FROM empleados LEFT JOIN check_ins ON check_ins.empleado_id = empleados.id
+    AND NOT EXISTS (SELECT 1 FROM attendance_voids v WHERE v.check_in_id=check_ins.id)
     GROUP BY empleados.id ORDER BY LOWER(empleados.nombre_completo)
   `);
   return result.rows.map((row) => ({
@@ -510,28 +542,50 @@ export async function getEmployeeById(id) {
 }
 
 export async function updateEmployee({ id, displayName, employeeCode, actorUserId = null }) {
-  const result = await database.query(`
-    UPDATE empleados SET nombre_completo = $1, legajo = $2, updated_at = CURRENT_TIMESTAMP, updated_by = $4
-    WHERE id = $3 RETURNING id
-  `, [displayName, employeeCode, id, actorUserId]);
-  if (result.rowCount) await recordAudit({ actorUserId, action: 'employee.updated', entityId: id, details: { employeeCode } });
-  return result.rowCount ? getEmployeeById(id) : null;
+  const found = await attendanceTransaction(async client => {
+    const {rows:[current]} = await client.query('SELECT nombre_completo,legajo FROM empleados WHERE id=$1 FOR UPDATE',[id]);
+    if (!current) return false;
+    const fields = [current.nombre_completo !== displayName && 'nombre', current.legajo !== employeeCode && 'legajo'].filter(Boolean);
+    if (!fields.length) return true;
+    await client.query(`UPDATE empleados SET nombre_completo=$1,legajo=$2,updated_at=CURRENT_TIMESTAMP,updated_by=$4 WHERE id=$3`,
+      [displayName,employeeCode,id,actorUserId]);
+    await recordAudit({ actorUserId, action:'employee.updated',entityId:id,details:{fields} },client);
+    return true;
+  });
+  return found ? getEmployeeById(id) : null;
 }
 
 export async function setEmployeeActive({ id, active, actorUserId = null }) {
-  const result = await database.query(`UPDATE empleados SET activo = $1, deactivated_at = CASE WHEN $1 THEN NULL ELSE CURRENT_TIMESTAMP END, updated_at = CURRENT_TIMESTAMP, updated_by = $2 WHERE id = $3 RETURNING id`, [active, actorUserId, id]);
-  if (result.rowCount) await recordAudit({ actorUserId, action: active ? 'employee.reactivated' : 'employee.deactivated', entityId: id });
-  return result.rowCount ? getEmployeeById(id) : null;
+  const found = await attendanceTransaction(async client => {
+    const changed = await client.query(`UPDATE empleados SET activo=$1,deactivated_at=CASE WHEN $1 THEN NULL ELSE CURRENT_TIMESTAMP END,
+      updated_at=CURRENT_TIMESTAMP,updated_by=$2 WHERE id=$3 AND activo<>$1 RETURNING id`,[active,actorUserId,id]);
+    if (changed.rowCount) await recordAudit({actorUserId,action:active ? 'employee.reactivated' : 'employee.deactivated',entityId:id},client);
+    return changed.rowCount || (await client.query('SELECT 1 FROM empleados WHERE id=$1',[id])).rowCount;
+  });
+  return found ? getEmployeeById(id) : null;
 }
 
 export async function listAuditLog({ entityId, page = 1, pageSize = 50 } = {}) {
-  const params = [];
-  const where = entityId ? 'WHERE entity_type = \'employee\' AND entity_id = $1' : '';
-  if (entityId) params.push(entityId);
+  const params = entityId ? [entityId] : [];
+  const where = entityId ? "WHERE a.entity_type='employee' AND a.entity_id=$1" : '';
   const safeSize = Math.min(100, Math.max(1, Number.parseInt(pageSize, 10) || 50));
   const offset = (Math.max(1, Number.parseInt(page, 10) || 1) - 1) * safeSize;
-  const result = await database.query(`SELECT id, action, entity_type, entity_id, details, created_at FROM audit_log ${where} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, safeSize, offset]);
-  return result.rows.map((row) => ({ id: Number(row.id), action: row.action, entityType: row.entity_type, entityId: row.entity_id ? Number(row.entity_id) : null, details: row.details, createdAt: serializedDate(row.created_at) }));
+  const {rows} = await database.query(`SELECT a.*,u.display_name AS actor_name FROM audit_log a LEFT JOIN users u ON a.actor_user_id=u.id
+    ${where} ORDER BY a.created_at DESC,a.id DESC LIMIT $${params.length+1} OFFSET $${params.length+2}`, [...params,safeSize,offset]);
+  return rows.map(row=>auditView(row,serializedDate(row.created_at)));
+}
+
+export async function voidCheckIn({id, reason, actorUserId}) {
+  return attendanceTransaction(async client => {
+    const {rows:[mark]} = await client.query('SELECT id,empleado_id,checked_in_at,method FROM check_ins WHERE id=$1 FOR UPDATE',[id]);
+    if (!mark) return null;
+    const {rows:[saved]} = await client.query(`INSERT INTO attendance_voids(check_in_id,actor_user_id,reason)
+      VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING created_at`,[id,actorUserId,reason]);
+    if (!saved) throw new AppError('ALREADY_VOIDED','La marcación ya tiene una anulación.',409);
+    await recordAudit({ actorUserId,action:'employee.check_in_voided',entityId:mark.empleado_id,
+      details:{eventId:id,checkedInAt:serializedDate(mark.checked_in_at),method:mark.method,reason} },client);
+    return {id,status:'voided',voidedAt:serializedDate(saved.created_at)};
+  });
 }
 
 // Return only the minimum fields needed to verify the current provider link.
@@ -578,6 +632,7 @@ export const faceOperationStore = createFaceOperationStore((work, lock = true) =
 
 export async function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity, detectionProbability,
   idempotencyKey, kioskId, sessionDigest, signal }) {
+  assertAttendanceScores(similarity,detectionProbability);
   return attendanceTransaction(async (client) => {
     // All attendance paths lock the employee; deactivation/replacement UPDATEs take the same row lock.
     const { rows: employees } = await client.query(`
@@ -593,11 +648,11 @@ export async function recordVerifiedCheckIn({ employeeId, subject, imageId, simi
     `, [kioskId, sessionDigest]);
     if (!terminal || signal?.aborted) return null;
     const { rows: inserted } = await client.query(`
-      INSERT INTO check_ins (empleado_id, similarity, detection_probability, idempotency_key, method, event_ref)
-      VALUES ($1, $2, $3, $4, 'face', $5)
+      INSERT INTO check_ins (empleado_id, similarity, detection_probability, idempotency_key, method, event_ref, kiosk_id, rule_version)
+      VALUES ($1, $2, $3, $4, 'face', $5, $6, $7)
       ON CONFLICT DO NOTHING
       RETURNING id, empleado_id, checked_in_at, event_ref
-    `, [employeeId, similarity, detectionProbability, idempotencyKey, randomUUID()]);
+    `, [employeeId, similarity, detectionProbability, idempotencyKey, randomUUID(), kioskId, attendanceRuleVersion]);
     if (inserted[0]) return attendanceRow(inserted[0], employees[0]);
     const { rows: existing } = await client.query(`
       SELECT id, empleado_id, checked_in_at, event_ref FROM check_ins WHERE idempotency_key = $1 AND method = 'face'
@@ -635,6 +690,7 @@ export async function createManualCheckIn({ employeeId, reason, actorUserId, req
 }
 
 export async function createCheckIn({ employeeId, similarity, detectionProbability, idempotencyKey }) {
+  assertAttendanceScores(similarity,detectionProbability);
   if (idempotencyKey) {
     const existing = await database.query('SELECT id, empleado_id, similarity, detection_probability, checked_in_at FROM check_ins WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
     if (existing.rowCount) {

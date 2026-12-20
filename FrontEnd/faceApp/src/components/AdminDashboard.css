@@ -80,3 +80,28 @@
 }
 .report-daily-chart .daily-column small { white-space: nowrap; }
 .report-filters a.secondary-action { text-decoration: none; }
+
+.attendance-adjustment, .employee-audit {
+  border: 1px solid var(--border, #555);
+  border-radius: .6rem;
+  padding: .8rem;
+  margin-block: .8rem;
+}
+.attendance-adjustment label, .employee-audit li {
+  display: grid;
+  gap: .35rem;
+}
+.attendance-adjustment textarea {
+  min-height: 4rem;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border, #555);
+  border-radius: .4rem;
+  padding: .5rem;
+}
+.employee-audit ol { list-style: none; padding: 0; max-height: 17rem; overflow: auto; }
+.employee-audit li { padding: .55rem 0; overflow-wrap: anywhere; }
+.employee-audit li + li { border-top: 1px solid var(--border, #555); }
+.recent-list .report-void { grid-column: 2 / -1; justify-self: start; }

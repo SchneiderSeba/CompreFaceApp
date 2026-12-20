@@ -1,3 +1,4 @@
+import { assertAttendanceScores, attendanceRuleVersion, auditView } from './src/data-integrity.js';
 import 'dotenv/config';
 import { createReportStore } from './src/report-store.js';
 import { reportConfiguration } from './src/report-period.js';
@@ -114,36 +115,104 @@ try {
   throw error;
 }
 
-const employeeColumns = new Set(database.prepare('PRAGMA table_info(empleados)').all().map((column) => column.name));
-for (const column of [
-  ['activo', 'INTEGER NOT NULL DEFAULT 1'],
-  ['created_by', 'INTEGER'],
-  ['updated_by', 'INTEGER'],
-  ['deactivated_at', 'TEXT']
-]) {
-  if (!employeeColumns.has(column[0])) database.exec(`ALTER TABLE empleados ADD COLUMN ${column[0]} ${column[1]}`);
-}
-
-const attendanceColumns = new Set(database.prepare('PRAGMA table_info(check_ins)').all().map(({ name }) => name));
-for (const name of ['idempotency_key', 'method', 'manual_reason', 'event_ref']) {
-  if (!attendanceColumns.has(name)) database.exec(`ALTER TABLE check_ins ADD COLUMN ${name} TEXT`);
-}
-database.exec(`
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_check_ins_idempotency_key ON check_ins(idempotency_key) WHERE idempotency_key IS NOT NULL;
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_check_ins_event_ref ON check_ins(event_ref) WHERE event_ref IS NOT NULL;
-`);
-
-// Move employees created by older versions into their dedicated table.
-database.exec(`
-  INSERT OR IGNORE INTO empleados (
-    nombre_completo, legajo, compreface_subject, compreface_image_id, created_at
-  )
-  SELECT display_name, employee_code, compreface_subject, compreface_image_id, created_at
-  FROM users
-  WHERE role = 'employee'
-    AND employee_code IS NOT NULL
-    AND compreface_subject IS NOT NULL;
-`);
+// A rebuild changes SQLite foreign keys and nullability without deleting data.
+database.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE');
+try {
+  const columns = table => new Set(database.prepare(`PRAGMA table_info(${table})`).all().map(row=>row.name));
+  const addMissing = (table, desired) => {
+    const present = columns(table);
+    for (const [name,type] of desired) if (!present.has(name)) database.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  };
+  addMissing('users',[['activo','INTEGER NOT NULL DEFAULT 1'],['deactivated_at','TEXT']]);
+  addMissing('empleados',[['activo','INTEGER NOT NULL DEFAULT 1'],['created_by','INTEGER'],['updated_by','INTEGER'],
+    ['deactivated_at','TEXT'],['idempotency_key','TEXT']]);
+  addMissing('check_ins',['idempotency_key','method','manual_reason','event_ref','kiosk_id','rule_version'].map(name=>[name,'TEXT']));
+  database.exec('CREATE TABLE IF NOT EXISTS migration_history(migration_key TEXT PRIMARY KEY, details TEXT NOT NULL)');
+  const version = database.prepare('SELECT 1 FROM migration_history WHERE migration_key=?');
+  const applied = database.prepare('INSERT INTO migration_history(migration_key,details) VALUES (?,?)');
+  if (!version.get('schema_v9_data_integrity')) {
+    const staff=['id','nombre_completo','legajo','compreface_subject','compreface_image_id','created_at','updated_at','activo',
+      'created_by','updated_by','deactivated_at','idempotency_key'];
+    const marks=['id','empleado_id','similarity','detection_probability','checked_in_at','idempotency_key',
+      'method','manual_reason','event_ref','kiosk_id','rule_version'];
+    for (const [table, expected] of [['empleados',staff],['check_ins',marks]]) {
+      if ([...columns(table)].some(name=>!expected.includes(name))) throw new Error('SQLite: esquema heredado no reconocido; migración cancelada.');
+    }
+    const sequences = database.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('empleados','check_ins')").all();
+    database.exec(`
+      CREATE UNIQUE INDEX users_username_folded ON users(LOWER(username)) WHERE username IS NOT NULL;
+      CREATE TABLE empleados_v9 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, nombre_completo TEXT NOT NULL, legajo TEXT NOT NULL UNIQUE,
+        compreface_subject TEXT UNIQUE, compreface_image_id TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        activo INTEGER NOT NULL DEFAULT 1,created_by INTEGER,updated_by INTEGER,deactivated_at TEXT,
+        idempotency_key TEXT UNIQUE,
+        CHECK(activo IN (0,1) AND activo=(deactivated_at IS NULL))
+      );
+      INSERT INTO empleados_v9(${staff.join(',')})
+        SELECT id,nombre_completo,legajo,compreface_subject,compreface_image_id,created_at,updated_at,
+          CASE WHEN activo=0 THEN 0 ELSE 1 END,created_by,updated_by,
+          CASE WHEN activo=0 THEN COALESCE(deactivated_at,updated_at) ELSE NULL END,idempotency_key FROM empleados;
+      CREATE TABLE check_ins_v9 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER NOT NULL REFERENCES empleados(id) ON DELETE RESTRICT,
+        similarity REAL,detection_probability REAL,checked_in_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        idempotency_key TEXT UNIQUE,method TEXT,manual_reason TEXT,event_ref TEXT UNIQUE,kiosk_id TEXT,rule_version TEXT
+      );
+      INSERT INTO check_ins_v9(${marks.join(',')}) SELECT ${marks.join(',')} FROM check_ins;
+      DROP TABLE check_ins;
+      DROP TABLE empleados;
+      ALTER TABLE empleados_v9 RENAME TO empleados;
+      ALTER TABLE check_ins_v9 RENAME TO check_ins;
+      CREATE TABLE attendance_voids (
+        check_in_id INTEGER PRIMARY KEY REFERENCES check_ins(id) ON DELETE RESTRICT,
+        actor_user_id INTEGER NOT NULL REFERENCES users(id),
+        reason TEXT NOT NULL CHECK (LENGTH(reason) BETWEEN 1 AND 240),
+        created_at TEXT NOT NULL DEFAULT (STRFTIME('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE INDEX idx_audit_log_entity_recent ON audit_log(entity_type,entity_id,created_at DESC,id DESC);
+    `);
+    for (const row of sequences) {
+      const updated=database.prepare('UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name=?').run(row.seq,row.name);
+      if (!updated.changes) database.prepare('INSERT INTO sqlite_sequence(name,seq) VALUES (?,?)').run(row.name,row.seq);
+    }
+    // Historical scores are kept as evidence; validate new writes and score edits.
+    for (const event of ['INSERT','UPDATE OF similarity,detection_probability']) database.exec(`
+      CREATE TRIGGER check_in_score_${event.split(' ')[0].toLowerCase()} BEFORE ${event} ON check_ins
+      WHEN (NEW.similarity IS NOT NULL AND NEW.similarity NOT BETWEEN 0 AND 1) OR
+           (NEW.detection_probability IS NOT NULL AND NEW.detection_probability NOT BETWEEN 0 AND 1)
+      BEGIN SELECT RAISE(ABORT,'invalid attendance score'); END;
+    `);
+    for (const event of ['INSERT','UPDATE OF compreface_subject,compreface_image_id']) database.exec(`
+      CREATE TRIGGER employee_face_${event.split(' ')[0].toLowerCase()} BEFORE ${event} ON empleados
+      WHEN NEW.compreface_image_id IS NOT NULL AND NULLIF(NEW.compreface_subject,'') IS NULL
+      BEGIN SELECT RAISE(ABORT,'invalid facial reference'); END;
+    `);
+    applied.run('schema_v9_data_integrity','{}');
+  }
+  if (!version.get('legacy_users_v2')) {
+    const counts={inserted:0,skipped:0,ambiguous:0};
+    for (const row of database.prepare("SELECT * FROM users WHERE role='employee' ORDER BY id").all()) {
+      if (!row.employee_code || (!row.compreface_subject && row.compreface_image_id)) { counts.ambiguous++; continue; }
+      const matches=database.prepare('SELECT legajo,compreface_subject FROM empleados WHERE legajo=? OR compreface_subject=?')
+        .all(row.employee_code,row.compreface_subject);
+      if (matches.length) {
+        counts[matches.length===1 && matches[0].legajo===row.employee_code &&
+          matches[0].compreface_subject===row.compreface_subject ? 'skipped' : 'ambiguous']++;
+        continue;
+      }
+      database.prepare(`INSERT INTO empleados(nombre_completo,legajo,compreface_subject,compreface_image_id,created_at,updated_at,activo,deactivated_at)
+        VALUES (?,?,?,?,?,?,?,?)`).run(row.display_name,row.employee_code,row.compreface_subject,row.compreface_image_id,row.created_at,row.created_at,
+        row.activo === 0 ? 0 : 1,row.activo === 0 ? row.deactivated_at || row.created_at : null);
+      counts.inserted++;
+    }
+    applied.run('legacy_users_v2',JSON.stringify(counts));
+  }
+  if (database.prepare('PRAGMA foreign_key_check').get()) throw new Error('SQLite: existen referencias huérfanas; migración cancelada.');
+  database.exec('COMMIT');
+} catch (error) {
+  database.exec('ROLLBACK');
+  throw error;
+} finally { database.exec('PRAGMA foreign_keys=ON'); }
 
 function hashPassword(password) {
   const salt = randomBytes(16);
@@ -167,10 +236,7 @@ function publicUser(row) {
     id: row.id,
     username: row.username,
     displayName: row.display_name,
-    employeeCode: row.employee_code,
     role: row.role,
-    comprefaceSubject: row.compreface_subject,
-    comprefaceImageId: row.compreface_image_id || null,
     createdAt: row.created_at
   };
 }
@@ -199,6 +265,7 @@ const employeeWithActivitySelect = `
     MAX(check_ins.checked_in_at) AS last_check_in_at
   FROM empleados
   LEFT JOIN check_ins ON check_ins.empleado_id = empleados.id
+    AND NOT EXISTS (SELECT 1 FROM attendance_voids v WHERE v.check_in_id=check_ins.id)
 `;
 
 export const adminConfiguration = {
@@ -261,7 +328,7 @@ seedAdmin();
 export function findAdminByUsername(username) {
   return database.prepare(`
     SELECT * FROM users
-    WHERE role = 'admin' AND username = ? COLLATE NOCASE
+    WHERE role = 'admin' AND LOWER(username) = LOWER(?)
     LIMIT 1
   `).get(username);
 }
@@ -330,13 +397,17 @@ export function deleteSession(token) {
   `).run(digest, digest);
 }
 
-export function createEmployee({ displayName, employeeCode, comprefaceSubject, comprefaceImageId }) {
+export function createEmployee({ displayName, employeeCode, comprefaceSubject = null, comprefaceImageId = null, actorUserId = null }) {
+  const id = attendanceTransaction(() => {
   const result = database.prepare(`
     INSERT INTO empleados (
-      nombre_completo, legajo, compreface_subject, compreface_image_id
-    ) VALUES (?, ?, ?, ?)
-  `).run(displayName, employeeCode, comprefaceSubject, comprefaceImageId);
-  return getEmployeeById(result.lastInsertRowid);
+      nombre_completo, legajo, compreface_subject, compreface_image_id, created_by,updated_by
+    ) VALUES (?, ?, ?, ?, ?, ?)
+  `).run(displayName, employeeCode, comprefaceSubject, comprefaceImageId,actorUserId,actorUserId);
+  recordAudit(actorUserId,'employee.created',result.lastInsertRowid,{});
+  return result.lastInsertRowid;
+  });
+  return getEmployeeById(id);
 }
 
 export function listEmployees() {
@@ -360,15 +431,40 @@ export function listEmployeesPage({ search = '', active, sort = 'name', page = 1
   return { page: safePage, pageSize: safeSize, total: Number(total), employees: rows.map(publicEmployee) };
 }
 
-export function setEmployeeActive({ id, active }) {
-  const result = database.prepare('UPDATE empleados SET activo = ?, deactivated_at = CASE WHEN ? THEN NULL ELSE CURRENT_TIMESTAMP END, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(active ? 1 : 0, active ? 1 : 0, id);
-  if (result.changes) database.prepare('INSERT INTO audit_log (action, entity_type, entity_id, details) VALUES (?, ?, ?, ?)').run(active ? 'employee.reactivated' : 'employee.deactivated', 'employee', id, '{}');
-  return result.changes ? getEmployeeById(id) : null;
+const recordAudit = (actor,action,id,details) => database.prepare(
+  "INSERT INTO audit_log(actor_user_id,action,entity_type,entity_id,details) VALUES (?,?,'employee',?,?)"
+).run(actor,action,id,JSON.stringify(details));
+
+export function setEmployeeActive({ id, active, actorUserId = null }) {
+  const found = attendanceTransaction(() => {
+    const value=active ? 1 : 0;
+    const updated=database.prepare(`UPDATE empleados SET activo=?,deactivated_at=CASE WHEN ? THEN NULL ELSE CURRENT_TIMESTAMP END,
+      updated_at=CURRENT_TIMESTAMP,updated_by=? WHERE id=? AND activo<>?`).run(value,value,actorUserId,id,value);
+    if (updated.changes) recordAudit(actorUserId,active ? 'employee.reactivated' : 'employee.deactivated',id,{});
+    return updated.changes || database.prepare('SELECT 1 FROM empleados WHERE id=?').get(id);
+  });
+  return found ? getEmployeeById(id) : null;
 }
 
-export function listAuditLog({ entityId } = {}) {
-  const rows = database.prepare(entityId ? "SELECT * FROM audit_log WHERE entity_type = 'employee' AND entity_id = ? ORDER BY created_at DESC" : 'SELECT * FROM audit_log ORDER BY created_at DESC').all(...(entityId ? [entityId] : []));
-  return rows.map((row) => ({ id: row.id, action: row.action, entityType: row.entity_type, entityId: row.entity_id, details: JSON.parse(row.details || '{}'), createdAt: row.created_at }));
+export function listAuditLog({ entityId, page=1,pageSize=50 } = {}) {
+  const size=Math.min(100,Math.max(1,Number.parseInt(pageSize,10)||50));
+  const offset=(Math.max(1,Number.parseInt(page,10)||1)-1)*size;
+  const rows=database.prepare(`SELECT a.*,u.display_name AS actor_name FROM audit_log a LEFT JOIN users u ON a.actor_user_id=u.id
+    ${entityId ? "WHERE a.entity_type='employee' AND a.entity_id=?" : ''} ORDER BY a.created_at DESC,a.id DESC LIMIT ? OFFSET ?`)
+    .all(...(entityId ? [entityId] : []),size,offset);
+  return rows.map(row=>auditView(row,row.created_at));
+}
+
+export function voidCheckIn({id,reason,actorUserId}) {
+  return attendanceTransaction(() => {
+    const mark=database.prepare('SELECT id,empleado_id,checked_in_at,method FROM check_ins WHERE id=?').get(id);
+    if (!mark) return null;
+    const saved=database.prepare(`INSERT INTO attendance_voids(check_in_id,actor_user_id,reason)
+      VALUES (?,?,?) ON CONFLICT DO NOTHING RETURNING created_at`).get(id,actorUserId,reason);
+    if (!saved) throw new AppError('ALREADY_VOIDED','La marcación ya tiene una anulación.',409);
+    recordAudit(actorUserId,'employee.check_in_voided',mark.empleado_id,{eventId:id,checkedInAt:mark.checked_in_at,method:mark.method,reason});
+    return {id,status:'voided',voidedAt:saved.created_at};
+  });
 }
 
 export function getEmployeeBySubject(subject) {
@@ -398,13 +494,19 @@ export function getEmployeeById(id) {
   `).get(id));
 }
 
-export function updateEmployee({ id, displayName, employeeCode }) {
-  const result = database.prepare(`
-    UPDATE empleados
-    SET nombre_completo = ?, legajo = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `).run(displayName, employeeCode, id);
-  return result.changes ? getEmployeeById(id) : null;
+export function updateEmployee({id,displayName,employeeCode,actorUserId=null}) {
+  const found=attendanceTransaction(() => {
+    const old=database.prepare('SELECT nombre_completo,legajo FROM empleados WHERE id=?').get(id);
+    if (!old) return false;
+    const fields=[old.nombre_completo!==displayName && 'nombre',old.legajo!==employeeCode && 'legajo'].filter(Boolean);
+    if (fields.length) {
+      database.prepare('UPDATE empleados SET nombre_completo=?,legajo=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?')
+        .run(displayName,employeeCode,actorUserId,id);
+      recordAudit(actorUserId,'employee.updated',id,{fields});
+    }
+    return true;
+  });
+  return found ? getEmployeeById(id) : null;
 }
 
 export function findAttendanceCandidate(subject) {
@@ -443,6 +545,7 @@ const attendanceDate = (value) => new Date(value.replace(' ', 'T') + 'Z').toISOS
 
 export function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity, detectionProbability,
   idempotencyKey, kioskId, sessionDigest, signal }) {
+  assertAttendanceScores(similarity,detectionProbability);
   return attendanceTransaction(() => {
     const employee = database.prepare(`
       SELECT id, nombre_completo FROM empleados WHERE id = ? AND activo = 1
@@ -455,10 +558,10 @@ export function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity
     `).get(kioskId, sessionDigest);
     if (!terminal || signal?.aborted) return null;
     const inserted = database.prepare(`
-      INSERT INTO check_ins (empleado_id, similarity, detection_probability, idempotency_key, method, event_ref)
-      VALUES (?, ?, ?, ?, 'face', ?) ON CONFLICT DO NOTHING
+      INSERT INTO check_ins (empleado_id, similarity, detection_probability, idempotency_key, method, event_ref,kiosk_id,rule_version)
+      VALUES (?, ?, ?, ?, 'face', ?,?,?) ON CONFLICT DO NOTHING
       RETURNING id, empleado_id, checked_in_at, event_ref
-    `).get(employeeId, similarity, detectionProbability, idempotencyKey, randomUUID());
+    `).get(employeeId, similarity, detectionProbability, idempotencyKey, randomUUID(),kioskId,attendanceRuleVersion);
     const row = inserted || database.prepare(`
       SELECT id, empleado_id, checked_in_at, event_ref FROM check_ins WHERE idempotency_key = ? AND method = 'face'
     `).get(idempotencyKey);
@@ -495,6 +598,7 @@ export function createManualCheckIn({ employeeId, reason, actorUserId, requestKe
 }
 
 export function createCheckIn({ employeeId, similarity, detectionProbability }) {
+  assertAttendanceScores(similarity,detectionProbability);
   const result = database.prepare(`
     INSERT INTO check_ins (empleado_id, similarity, detection_probability)
     VALUES (?, ?, ?)

@@ -63,6 +63,9 @@ export function createFaceOperationStore(tx) {
       if (code && (yield q('SELECT id FROM empleados WHERE legajo = ?', code)).length) {
         throw new AppError('DUPLICATE', 'Ya existe un empleado con ese legajo.', 409);
       }
+      if (kind === 'remove' && !previous.compreface_image_id) {
+        throw new AppError('FACE_NOT_LINKED','El empleado no tiene un rostro para eliminar.',409);
+      }
       const id = randomUUID();
       const subject = kind === 'remove' ? previous.compreface_subject : 'face_' + id;
       const now = Date.now();
@@ -107,13 +110,13 @@ export function createFaceOperationStore(tx) {
           : yield q(`
             UPDATE empleados SET compreface_subject=?,compreface_image_id=?,updated_by=?,updated_at=CURRENT_TIMESTAMP
             WHERE id=? RETURNING id
-          `,op.subject,imageId,op.actor_user_id,employeeId);
+          `,remove ? null : op.subject,imageId,op.actor_user_id,employeeId);
         if (!row) {
           cleanup = imageId;
           error = 'LOCAL_CONFLICT';
         } else {
           employeeId = row.id;
-          yield audit(op.actor_user_id, enroll ? 'employee.created' : remove ? 'employee.face_removed' : 'employee.face_replaced',
+          yield audit(op.actor_user_id, enroll ? 'employee.created' : remove ? 'employee.face_removed' : op.previous_image_id ? 'employee.face_replaced' : 'employee.face_attached',
             employeeId, { operationId: id, ...(recoveryActor ? { recoveredBy: recoveryActor } : {}) });
         }
       }

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { parse } from 'csv-parse/sync';
 import { AppError, ERROR_CODES } from './http-errors.js';
 import { parseEmployeeInput } from './validators.js';
@@ -99,7 +98,7 @@ export async function importEmployeeCsv(dataBase64, { createEmployee, actorUserI
   for (const { row, employee } of validated) {
     try {
       await createEmployee({
-        ...employee, comprefaceSubject: `pending_${randomUUID()}`, comprefaceImageId: null, actorUserId
+        ...employee, comprefaceSubject: null, comprefaceImageId: null, actorUserId
       });
       created++;
     } catch (error) {

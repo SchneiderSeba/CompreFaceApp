@@ -35,3 +35,5 @@ export const closeDatabase = (...args) => Promise.resolve(database.closeDatabase
 
 export const kioskStore = database.kioskStore;
 export const faceOperationStore = database.faceOperationStore;
+
+export const voidCheckIn = (...args) => Promise.resolve(database.voidCheckIn(...args));

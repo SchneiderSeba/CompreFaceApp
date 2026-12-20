@@ -1,3 +1,4 @@
+import { validAdjustmentReason } from './src/data-integrity.js';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -29,6 +30,7 @@ import {
   listEmployeesPage,
   listCheckIns,
   listAuditLog,
+  voidCheckIn,
   setEmployeeActive,
   updateEmployee,
   verifyPassword,
@@ -198,7 +200,11 @@ app.get('/api/employees', requireAdmin, async (req, res) => {
 });
 
 app.get('/api/admin/audit-log', requireAdmin, async (req, res) => {
-  res.json({ audit: await listAuditLog({ entityId: req.query.employeeId ? Number.parseInt(req.query.employeeId, 10) : undefined }) });
+  const entityId = req.query.employeeId === undefined ? undefined : parsePositiveId(req.query.employeeId,'El empleado');
+  const page = req.query.page === undefined ? 1 : parsePositiveId(req.query.page,'La página');
+  if (page > 10000) throw new AppError('INVALID_PAGE','La página está fuera del rango permitido.',400);
+  const audit = await listAuditLog({entityId,page});
+  res.set('Cache-Control','private, no-store').json({audit,page,pageSize:50});
 });
 
 app.post('/api/admin/employees/import', requireAdmin, jsonOnly, importJson, async (req, res) => {
@@ -219,6 +225,15 @@ app.get('/api/admin/reports', requireAdmin, async (req, res) => {
 
 app.get('/api/admin/check-ins', requireAdmin, async (req, res) => {
   res.set('Cache-Control','private, no-store').json(await listCheckIns(req.query));
+});
+
+app.post('/api/admin/check-ins/:id/void', requireAdmin, jsonOnly, smallJson, async (req,res) => {
+  const id = parsePositiveId(req.params.id,'La marcación');
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!validAdjustmentReason(reason)) throw new AppError('INVALID_REASON','Ingresá un motivo de hasta 240 caracteres.',400);
+  const result = await voidCheckIn({id,reason,actorUserId:req.user.id});
+  if (!result) throw new AppError('NOT_FOUND','Marcación no encontrada.',404);
+  res.set('Cache-Control','private, no-store').status(201).json(result);
 });
 
 app.get('/api/admin/reports/daily.csv', requireAdmin, async (req, res) => {

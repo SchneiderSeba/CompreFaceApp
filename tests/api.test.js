@@ -609,3 +609,46 @@ test('report summary, list, chart and full CSV agree across Dublin midnight, DST
     assert.equal((await get('/api/admin/reports/daily.csv?from=2026-03-31&to=2026-03-01')).status,400);
   } finally { if(pgURL) await db.end(); else db.close(); }
 });
+
+test('keeps an erroneous mark, excludes it after its correction cutoff and attributes the adjustment to the admin', async () => {
+  const store = await import('../database-provider.js');
+  const person=await store.createEmployee({employeeCode:'ADJ-01',displayName:'Empleado corrección'});
+  assert.equal(person.comprefaceSubject,null);
+  await assert.rejects(async()=>store.createCheckIn({employeeId:person.id,similarity:1.01,detectionProbability:0.9}),{code:'INVALID_ATTENDANCE_SCORE'});
+  const mark=await store.createCheckIn({employeeId:person.id,similarity:0,detectionProbability:1});
+  const filter='period=week&employeeId='+person.id;
+  // SQLite fixture timestamps have millisecond resolution and older marks may be second-resolution.
+  await new Promise(resolve=>setTimeout(resolve,12));
+  const read=async(route,params=filter)=>fetch(baseUrl+'/api/admin/'+route+'?'+params,{headers:{cookie:adminCookie}});
+  const before=await (await read('reports')).json();
+  assert.equal(before.report.checkIns,1);
+  assert.equal(before.checkIns.items[0].id,mark.id);
+  const target=baseUrl+'/api/admin/check-ins/'+mark.id+'/void';
+  const adjust=(reason,headers=write(adminCookie))=>fetch(target,{method:'POST',headers,body:JSON.stringify({reason})});
+  assert.equal((await adjust('Duplicada',write(''))).status,401);
+  assert.equal((await adjust('Duplicada',{...write(adminCookie),'X-CSRF-Token':'invalid'})).status,403);
+  assert.equal((await adjust('  ')).status,400);
+  await new Promise(resolve=>setTimeout(resolve,12));
+  const results=await Promise.all([adjust('Duplicada en el turno'),adjust('Duplicada en el turno')]);
+  assert.deepEqual(results.map(response=>response.status).sort(),[201,409]);
+  const recorded=await results.find(response=>response.status===201).json();
+  assert.equal(recorded.id,mark.id);
+  const frozen=filter+'&asOf='+encodeURIComponent(before.report.period.asOf);
+  assert.equal((await (await read('reports',frozen)).json()).report.checkIns,1);
+  assert.equal((await (await read('reports')).json()).report.checkIns,0);
+  assert.equal((await (await read('check-ins')).json()).total,0);
+  assert.equal((await read('reports/daily.csv')).headers.get('X-Report-Row-Count'),'0');
+  assert.equal((await read('reports/daily.csv',frozen)).headers.get('X-Report-Row-Count'),'1');
+  assert.equal((await store.getEmployeeById(person.id)).checkInCount,0);
+  const url=baseUrl+'/api/admin/audit-log?employeeId='+person.id;
+  assert.equal((await fetch(url)).status,401);
+  const response=await fetch(url,{headers:{cookie:adminCookie}});
+  assert.equal(response.headers.get('cache-control'),'private, no-store');
+  const {audit}=await response.json();
+  const adjustments=audit.filter(entry=>entry.action==='employee.check_in_voided');
+  assert.equal(adjustments.length,1);
+  assert.equal(adjustments[0].actor.displayName,'Admin Test');
+  assert.equal(adjustments[0].details.eventId,mark.id);
+  assert.equal(adjustments[0].details.reason,'Duplicada en el turno');
+  assert.ok(adjustments[0].details.checkedInAt);
+});

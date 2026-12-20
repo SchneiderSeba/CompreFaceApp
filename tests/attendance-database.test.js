@@ -117,7 +117,7 @@ test('row lock waits for a concurrent deactivation and rechecks the predicate', 
   let pending;
   try {
     await writer.query('BEGIN');
-    await writer.query('UPDATE empleados SET activo = FALSE WHERE id = $1', [expectedEmployee.id]);
+    await writer.query('UPDATE empleados SET activo = FALSE, deactivated_at = CURRENT_TIMESTAMP WHERE id = $1', [expectedEmployee.id]);
     pending = provider.recordVerifiedCheckIn(request);
     await new Promise(resolve => setTimeout(resolve, 30));
     await writer.query('COMMIT');

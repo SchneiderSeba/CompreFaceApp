@@ -18,6 +18,7 @@ export function createReportStore(run, engine) {
   const pg = engine === 'postgres';
   const time = pg ? 'c.checked_in_at' : 'CAST(ROUND((julianday(c.checked_in_at)-2440587.5)*86400000) AS INTEGER)';
   const employeeCreated = pg ? 'e.created_at' : 'CAST(ROUND((julianday(e.created_at)-2440587.5)*86400000) AS INTEGER)';
+  const voidTime = pg ? 'v.created_at' : 'CAST(ROUND((julianday(v.created_at)-2440587.5)*86400000) AS INTEGER)';
   const active = pg ? 'e.activo IS TRUE' : 'e.activo=1';
   const point = iso => pg ? iso : Date.parse(iso);
   const localDay = pg ? "TO_CHAR(timezone(?, ts), 'YYYY-MM-DD')" : 'report_local_day(ts, ?)';
@@ -27,8 +28,8 @@ export function createReportStore(run, engine) {
   const join = 'FROM check_ins c JOIN empleados e ON e.id=c.empleado_id';
   const stmt = (sql, ...args) => ({sql,args});
   const scope = f => ({
-    sql: `${time}>=? AND ${time}<?${f.employeeId == null ? '' : ' AND c.empleado_id=?'}`,
-    args: [point(f.start), point(f.end), ...(f.employeeId == null ? [] : [f.employeeId])]
+    sql: `${time}>=? AND ${time}<? AND NOT EXISTS (SELECT 1 FROM attendance_voids v WHERE v.check_in_id=c.id AND ${voidTime}<=?)${f.employeeId == null ? '' : ' AND c.empleado_id=?'}`,
+    args: [point(f.start), point(f.end), point(f.asOf), ...(f.employeeId == null ? [] : [f.employeeId])]
   });
   const metadata = f => ({
     from:f.from,to:f.to,type:f.type,timeZone:f.timeZone,asOf:f.asOf,

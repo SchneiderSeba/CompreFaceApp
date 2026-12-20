@@ -2,7 +2,7 @@
 interface FaceItem {
   name: string
   image_id: string
-  subject: string
+  subject: string | null
   image: string
 }
 
@@ -33,7 +33,7 @@ export interface Employee {
   employeeCode: string
   role: 'employee'
   active?: boolean
-  comprefaceSubject: string
+  comprefaceSubject: string | null
   comprefaceImageId: string | null
   createdAt: string
   updatedAt: string

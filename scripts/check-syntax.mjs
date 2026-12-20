@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 const files = [
   'index.js', 'auth.js', 'database.js', 'database-postgres.js',
   'database-provider.js', 'faceRecognice.js', 'src/http-errors.js', 'src/validators.js',
-  'src/report-period.js', 'src/report-store.js', 'src/report-export.js', 'src/image-policy.js', 'src/request-security.js', 'src/kiosk-store.js', 'cleanTempImg.js'
+  'src/data-integrity.js', 'src/report-period.js', 'src/report-store.js', 'src/report-export.js', 'src/image-policy.js', 'src/request-security.js', 'src/kiosk-store.js', 'cleanTempImg.js'
 ];
 
 for (const file of files) {

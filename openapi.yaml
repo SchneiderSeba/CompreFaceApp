@@ -200,6 +200,38 @@ paths:
       responses:
         '200': { description: Marcaciones de la página y total del alcance }
         '400': { description: Filtros inválidos }
+  /api/admin/check-ins/{id}/void:
+    post:
+      summary: Anular una marcación sin borrar ni modificar el original
+      security: [{ cookieAuth: [], csrf: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 240 }
+      responses:
+        '201': { description: Anulación registrada y auditada }
+        '400': { description: Identificador o motivo inválido }
+        '401': { description: No autenticado }
+        '403': { description: Origen o CSRF inválido }
+        '404': { description: Marcación no encontrada }
+        '409': { description: La marcación ya se había anulado }
+  /api/admin/audit-log:
+    get:
+      summary: Historial con nombre del actor si está disponible
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: employeeId, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 10000, default: 1 } }
+      responses:
+        '200': { description: Página de hasta 50 cambios, sin caché }
+        '401': { description: No autenticado }
   /api/admin/reports/daily.csv:
     get:
       summary: Exportar todas las marcaciones del alcance; ignora la página visible
