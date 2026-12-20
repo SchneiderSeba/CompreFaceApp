@@ -19,6 +19,16 @@ P0, P1 y P2 indican prioridad de producto. La gravedad de un aviso de dependenci
 
 ## 1. Riesgos para la identidad y la privacidad
 
+### Implementación en la rama de revisión
+
+- ✅ La API decide una sola asistencia, exige terminal revocable, una captura y coincidencia inequívoca, valida el vínculo con el motor y revalida terminal, estado y vínculo en la transacción de escritura.
+- ✅ La tablet solo recibe confirmación mínima y temporal. Hay marcación manual, con revisión humana y auditoría, sin datos biométricos.
+- ✅ Fotografías de ejemplo y configuraciones con valores locales salen del árbol actual; las plantillas no guardan fotos por defecto. [Procedimiento operativo y de conservación](PRIVACIDAD_PILOTO.md).
+- ✅ Se aplican límites previos al parseo, tamaño y formato de imagen verificados, cuotas, vencimientos y revocación de sesiones, origen y CSRF, registros sin datos personales, CSV acotado y dependencias de ejecución revisadas.
+- ⏳ Antes de piloto real: verificar la configuración efectiva del motor y del proxy, rotar cualquier credencial histórica usada, verificar eliminación y restauraciones, acordar política de retención y calibrar las tablets con autorización. No habilitar autoservicio sin evaluar detección de presentación; la rama no despliega ni manipula producción.
+
+### Hallazgos del análisis original
+
 ### P0 · El candidato devuelto por CompreFace se convierte en una asistencia
 
 [Reconocimiento](index.js#L389) · [Petición al motor](faceRecognice.js#L168) · [Consulta por sujeto](database-postgres.js#L412) · [Pantalla de captura](FrontEnd/faceApp/src/components/WebCaptureV2.tsx#L125)

@@ -1,158 +1,113 @@
 import { compreFaceBaseUrl } from './clientCompreFace.js';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const imageDirectory = path.join(__dirname, 'image');
 const apiKeyVariable = process.env.COMPREFACE_API_KEY_ENV || 'COMPRE_FACE_API_KEY';
 const apiKey = process.env[apiKeyVariable];
-const configuredThreshold = Number(process.env.COMPREFACE_DETECTION_THRESHOLD || 0.8);
-const detectionThreshold = Number.isFinite(configuredThreshold)
-  && configuredThreshold >= 0
-  && configuredThreshold <= 1
-  ? configuredThreshold
-  : 0.8;
+
+function threshold(name, defaultValue, min = 0, max = 1) {
+  const value = Number(process.env[name] || defaultValue);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`Invalid recognition setting: ${name}`);
+  }
+  return value;
+}
+
+const detectionThreshold = threshold('COMPREFACE_DETECTION_THRESHOLD', 0.8, 0.1);
+const similarityThreshold = threshold('COMPREFACE_SIMILARITY_THRESHOLD', 0.9, 0.5);
+const ambiguityMargin = threshold('COMPREFACE_AMBIGUITY_MARGIN', 0.08, 0.01, 0.5);
+const timeoutMs = Math.trunc(threshold('COMPREFACE_TIMEOUT_MS', 8000, 1000, 30000));
 
 export const recognitionConfiguration = {
-  configured: Boolean(apiKey),
+  configured: Boolean(apiKey && compreFaceBaseUrl),
   apiKeyVariable,
-  detectionThreshold
+  detectionThreshold,
+  similarityThreshold,
+  ambiguityMargin,
+  timeoutMs
 };
 
-if (!recognitionConfiguration.configured) {
-  console.warn(`⚠️ Reconocimiento deshabilitado: falta configurar ${apiKeyVariable}.`);
-}
-
-function requireApiKey() {
-  if (apiKey) return apiKey;
-  const error = new Error(`El reconocimiento no está configurado: falta ${apiKeyVariable}`);
-  error.statusCode = 503;
-  throw error;
-}
-
-function userFacingError(message, statusCode = 422) {
-  const error = new Error(message);
-  error.statusCode = statusCode;
-  return error;
-}
-
-function decodeBase64Image(base64Image) {
-  if (typeof base64Image !== 'string') {
-    throw userFacingError('La imagen debe enviarse como una cadena base64', 400);
-  }
-
-  const match = base64Image.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/);
-  if (!match) {
-    throw userFacingError('El formato de la imagen no es válido', 400);
-  }
-
-  const format = match[1] === 'jpg' ? 'jpeg' : match[1];
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length === 0) {
-    throw userFacingError('La imagen está vacía', 400);
-  }
-
-  return {
-    buffer,
-    mimeType: `image/${format}`,
-    extension: format === 'jpeg' ? 'jpg' : format
-  };
-}
-
-function summarizeUpstreamBody(body) {
-  if (body == null) return '';
-  const summary = typeof body === 'string' ? body : JSON.stringify(body);
-  return summary.slice(0, 500);
+function serviceError(code, statusCode) {
+  return Object.assign(new Error(code), { code, statusCode });
 }
 
 async function parseResponse(response) {
-  const text = await response.text();
-  if (!text) return null;
+  if (!response.body) return null;
+  const reader = response.body.getReader();
+  const chunks = [];
+  let length = 0;
   try {
-    return JSON.parse(text);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > 128 * 1024) throw serviceError('recognition_unavailable', 502);
+      chunks.push(value);
+    }
+    return length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
   } catch {
-    return text;
+    // Don't retain the payload or even JSON parsing errors containing content.
+    await reader.cancel().catch(() => {});
+    throw serviceError('recognition_unavailable', 502);
+  } finally {
+    reader.releaseLock();
   }
 }
 
-async function requestCompreFace(endpoint, { method = 'GET', image, params } = {}) {
-  const key = requireApiKey();
+async function requestCompreFace(endpoint, { method = 'GET', image, params, signal } = {}) {
+  if (!recognitionConfiguration.configured) throw serviceError('recognition_unavailable', 503);
   const url = new URL(endpoint, `${compreFaceBaseUrl}/`);
-
   for (const [name, value] of Object.entries(params || {})) {
     if (value !== undefined && value !== null) url.searchParams.set(name, String(value));
   }
 
-  const headers = { 'x-api-key': key };
   let body;
   if (image) {
     body = new FormData();
-    body.append(
-      'file',
-      new Blob([image.buffer], { type: image.mimeType }),
-      `capture.${image.extension}`
-    );
+    body.append('file', new Blob([image.buffer], { type: image.mimeType }), `capture.${image.extension}`);
   }
-
-  const response = await fetch(url, {
-    method,
-    headers,
-    body,
-    signal: AbortSignal.timeout(30000)
-  });
-  const responseBody = await parseResponse(response);
+  let response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: { 'x-api-key': apiKey },
+      body,
+      redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
+    });
+  } catch {
+    throw serviceError('recognition_unavailable', 503);
+  }
 
   if (!response.ok) {
-    const error = new Error(`CompreFace respondió con HTTP ${response.status}`);
-    error.upstreamStatus = response.status;
-    error.upstreamBody = responseBody;
-    throw error;
+    await response.body?.cancel().catch(() => {});
+    // Do not retain, log or return the upstream error body.
+    throw Object.assign(serviceError('recognition_unavailable', 502), { upstreamStatus: response.status });
   }
-
-  return responseBody;
-}
-
-function logCompreFaceError(context, error) {
-  const detail = summarizeUpstreamBody(error.upstreamBody);
-  console.error(
-    `${context}:`,
-    error.message,
-    detail ? `- ${detail}` : ''
-  );
+  return parseResponse(response);
 }
 
 export async function checkRecognitionService() {
-  const body = await requestCompreFace('/api/v1/recognition/subjects');
-  return { subjects: Array.isArray(body?.subjects) ? body.subjects.length : 0 };
+  // Health needs only an authenticated status, not the content of the subject list.
+  await requestCompreFace('/api/v1/recognition/faces', { params: { page: 0, size: 1 } });
 }
 
-export async function addCapturedFace(base64Image, name) {
+export async function addCapturedFace(image, name) {
   const normalizedName = typeof name === 'string' ? name.trim() : '';
-  if (!normalizedName) throw userFacingError('El nombre es obligatorio', 400);
+  if (!normalizedName) throw Object.assign(new Error('El nombre es obligatorio'), { statusCode: 400 });
 
   try {
-    const image = decodeBase64Image(base64Image);
     const response = await requestCompreFace('/api/v1/recognition/faces', {
       method: 'POST',
       image,
-      params: {
-        subject: normalizedName,
-        det_prob_threshold: detectionThreshold
-      }
+      params: { subject: normalizedName, det_prob_threshold: detectionThreshold }
     });
-
-    return {
-      success: true,
-      name: normalizedName,
-      image_id: response.image_id,
-      subject: response.subject
-    };
+    if (response?.subject !== normalizedName || typeof response?.image_id !== 'string' || !response.image_id) {
+      throw serviceError('recognition_unavailable', 502);
+    }
+    return { success: true, name: normalizedName, image_id: response.image_id, subject: response.subject };
   } catch (error) {
-    logCompreFaceError('Error adding captured face', error);
     if (error.upstreamStatus === 400) {
-      throw userFacingError('No se detectó un rostro con suficiente claridad. Acércate a la cámara y mejora la iluminación.');
+      throw Object.assign(new Error('No se detectó un rostro con suficiente claridad.'), { statusCode: 422 });
     }
     throw error;
   }
@@ -160,62 +115,41 @@ export async function addCapturedFace(base64Image, name) {
 
 export async function deleteCapturedFace(imageId) {
   if (!imageId) return;
-  await requestCompreFace(`/api/v1/recognition/faces/${encodeURIComponent(imageId)}`, {
-    method: 'DELETE'
-  });
+  await requestCompreFace(`/api/v1/recognition/faces/${encodeURIComponent(imageId)}`, { method: 'DELETE' });
 }
 
-export async function recognizFace(base64Image) {
+export async function recognizFace(image, signal) {
   try {
-    const image = decodeBase64Image(base64Image);
-    const response = await requestCompreFace('/api/v1/recognition/recognize', {
+    return await requestCompreFace('/api/v1/recognition/recognize', {
       method: 'POST',
       image,
+      signal,
       params: {
-        limit: 1,
-        det_prob_threshold: detectionThreshold
+        limit: 2,
+        prediction_count: 2,
+        // Detect possible bystanders below the attendance confidence requirement.
+        det_prob_threshold: Math.min(0.5, detectionThreshold)
       }
     });
-
-    if (!response?.result?.length) {
-      throw userFacingError('No se pudo reconocer un rostro en la imagen. Intenta acercarte o mejora la iluminación.');
-    }
-
-    return response;
   } catch (error) {
-    logCompreFaceError('Error recognizing face', error);
-    if (error.upstreamStatus === 400) {
-      throw userFacingError('No se detectó un rostro con suficiente claridad. Acércate a la cámara y mejora la iluminación.');
-    }
+    if (error.upstreamStatus === 400) return { result: [] };
     throw error;
   }
 }
 
-export async function addNewFaceToPullManualy() {
-  const imageFiles = fs.readdirSync(imageDirectory);
-  if (imageFiles.length === 0) throw new Error('No hay imágenes en la carpeta image');
-
-  const imagePath = path.join(imageDirectory, imageFiles[0]);
-  const extension = path.extname(imagePath).slice(1).toLowerCase();
-  const format = extension === 'jpg' ? 'jpeg' : extension;
-  const response = await requestCompreFace('/api/v1/recognition/faces', {
-    method: 'POST',
-    image: {
-      buffer: fs.readFileSync(imagePath),
-      mimeType: `image/${format}`,
-      extension
-    },
-    params: {
-      subject: 'Sebastian',
-      det_prob_threshold: detectionThreshold
-    }
-  });
-
-  return {
-    success: true,
-    name: 'Sebastian',
-    image_id: response.image_id,
-    subject: response.subject,
-    image: `data:image/${format};base64,${fs.readFileSync(imagePath, { encoding: 'base64' })}`
-  };
+// Verify metadata only. Never fetch the enrollment image or expose this result publicly.
+export async function verifyFaceLink({ subject, imageId }, signal) {
+  try {
+    const response = await requestCompreFace('/api/v1/recognition/faces', {
+      params: { subject, page: 0, size: 2 }, signal
+    });
+    // The local model approves one image. CompreFace matches a subject against all
+    // of its examples, so unexpected additional examples leave the subject unverified.
+    return response?.page_number === 0 && response.total_pages === 1 && response.total_elements === 1
+      && Array.isArray(response.faces) && response.faces.length === 1
+      && response.faces[0]?.subject === subject && response.faces[0].image_id === imageId;
+  } catch (error) {
+    if (error.upstreamStatus === 404) return false;
+    throw error;
+  }
 }

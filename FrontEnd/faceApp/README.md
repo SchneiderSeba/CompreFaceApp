@@ -73,3 +73,10 @@ export default defineConfig([
   },
 ])
 ```
+
+
+## Kiosco y privacidad
+
+La cámara solo se habilita con una terminal vinculada. El código se genera en Administración → Terminales y no se guarda en el cliente. La sesión de kiosco usa su propia cookie HttpOnly; no da acceso al panel.
+
+La bienvenida contiene únicamente la confirmación mínima en memoria y vence a los siete segundos. Volver, recargar, iniciar otra captura o cerrar sesión no permite recuperar la bienvenida anterior. La interfaz nunca recibe puntuaciones ni la ficha del empleado desde el kiosco. Un supervisor puede realizar una marcación manual sin foto desde el panel.

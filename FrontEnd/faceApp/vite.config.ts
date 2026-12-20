@@ -14,6 +14,9 @@ export default defineConfig({
     allowedHosts: true
   },
   preview: {
-    allowedHosts: true,
+    proxy: Object.fromEntries(
+      ['/api', '/csrf-token', '/kiosk', '/admin/kiosks', '/admin/checkins', '/recognize-face', '/capture']
+        .map(prefix => [prefix, 'http://localhost:3000'])
+    ),
   },
 })

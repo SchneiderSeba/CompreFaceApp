@@ -1,23 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import axios from 'axios';
+import { api, fileAsDataURL, isApiError } from '../api';
 import './AddManually.css';
 import type { CaptureResponse, Employee } from '../types';
-
-const API_URL = import.meta.env.VITE_API_URL || 'https://comprefaceapp-production-a8a0.up.railway.app';
 
 interface AddManuallyProps {
   onUnauthorized: () => void;
   onEmployeeCreated?: (employee: Employee) => void;
   showEmployeeList?: boolean;
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
-    reader.readAsDataURL(file);
-  });
 }
 
 export const AddManually: React.FC<AddManuallyProps> = ({
@@ -34,16 +23,16 @@ export const AddManually: React.FC<AddManuallyProps> = ({
   const [loading, setLoading] = useState(false);
 
   const handleApiError = useCallback((unknownError: unknown) => {
-    if (axios.isAxiosError(unknownError)) {
+    if (isApiError(unknownError)) {
       if (unknownError.response?.status === 401) onUnauthorized();
-      return unknownError.response?.data?.error || unknownError.message;
+      if (unknownError.response?.status === 429) return 'Demasiadas solicitudes. Reintenta más tarde.';
     }
-    return unknownError instanceof Error ? unknownError.message : 'Ocurrió un error inesperado';
+    return 'No se pudo completar la operación.';
   }, [onUnauthorized]);
 
   const loadEmployees = useCallback(async () => {
     try {
-      const response = await axios.get<{ employees: Employee[] }>(`${API_URL}/api/employees`, {
+      const response = await api.get<{ employees: Employee[] }>(`/api/employees`, {
         withCredentials: true
       });
       setEmployees(response.data.employees);
@@ -59,12 +48,13 @@ export const AddManually: React.FC<AddManuallyProps> = ({
   const handleFile = async (file?: File) => {
     setResult(null);
     setError(null);
-    if (!file) return setImage('');
-    if (!file.type.startsWith('image/')) return setError('Selecciona un archivo de imagen');
-    if (file.size > 10 * 1024 * 1024) return setError('La imagen no puede superar los 10 MB');
+    setImage('');
+    if (!file) return;
+    if (!['image/jpeg', 'image/png'].includes(file.type)) return setError('Selecciona un archivo de imagen');
+    if (file.size > 2 * 1024 * 1024) return setError('La imagen no puede superar los 2 MiB');
 
     try {
-      setImage(await readFileAsDataUrl(file));
+      setImage(await fileAsDataURL(file));
     } catch (unknownError) {
       setError(handleApiError(unknownError));
     }
@@ -77,11 +67,11 @@ export const AddManually: React.FC<AddManuallyProps> = ({
     setResult(null);
 
     try {
-      const response = await axios.post<CaptureResponse>(`${API_URL}/api/employees`, {
+      const response = await api.post<CaptureResponse>(`/api/employees`, {
         name,
         employeeCode,
         image
-      }, { withCredentials: true });
+      }, { headers: { 'Idempotency-Key': crypto.randomUUID() } });
       setResult(response.data);
       setName('');
       setEmployeeCode('');
@@ -125,7 +115,7 @@ export const AddManually: React.FC<AddManuallyProps> = ({
             Foto de referencia
             <input
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/jpeg,image/png"
               onChange={(event) => void handleFile(event.target.files?.[0])}
               required={!image}
             />

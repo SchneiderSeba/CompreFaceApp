@@ -91,6 +91,7 @@ export interface CheckInPage {
     checkedInAt: string
     similarity: number | null
     detectionProbability: number | null
+    method?: 'face' | 'manual' | null
     employeeId: number
     displayName: string
     employeeCode: string
@@ -105,19 +106,11 @@ export interface CheckIn {
   checkedInAt: string
 }
 
-export interface RecognitionBox {
-  probability?: number
-}
-
-export interface RecognitionResult {
-  subjects?: RecognitionSubject[]
-  box?: RecognitionBox
-}
-
 export interface RecognitionResponse {
-  result?: RecognitionResult[]
-  matchedEmployee?: Employee | null
-  checkIn?: CheckIn | null
+  status: 'accepted'
+  firstName?: string | null
+  occurredAt: string
+  eventRef: string | number
 }
 
 export type { FaceItem }

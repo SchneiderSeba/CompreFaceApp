@@ -1,20 +1,24 @@
 openapi: 3.1.0
 info:
   title: FaceApp API
-  version: 1.0.0
-  description: API de reconocimiento facial y control de acceso.
-servers:
-  - url: https://comprefaceapp-production-a8a0.up.railway.app
+  version: 1.1.0
+  description: Asistencia supervisada. Todas las escrituras exigen un origen permitido y un token CSRF.
 paths:
+  /csrf-token:
+    get:
+      summary: Emitir token CSRF y su cookie HttpOnly
+      responses:
+        '200': { description: Devuelve csrfToken; no se almacena en caché }
   /api/health:
     get:
-      summary: Estado de backend, PostgreSQL y CompreFace
+      summary: Estado de backend, base y motor, sin detalles de la galería
       responses:
-        '200': { description: Servicios operativos }
-        '503': { description: Servicio degradado }
+        '200': { description: Estado de los servicios }
+        '503': { description: Base o motor no disponible }
   /api/auth/login:
     post:
-      summary: Iniciar sesión administrativa
+      summary: Abrir sesión administrativa
+      security: [{ csrf: [] }]
       requestBody:
         required: true
         content:
@@ -28,19 +32,88 @@ paths:
       responses:
         '200': { description: Sesión creada }
         '401': { description: Credenciales inválidas }
+        '403': { description: Origen o CSRF inválido }
+        '429': { description: Demasiados intentos }
   /api/auth/refresh:
     post:
-      summary: Renovar sesión administrativa
+      summary: Renovar y rotar una sesión, sin extender el vencimiento absoluto
+      security: [{ cookieAuth: [], csrf: [] }]
       responses:
-        '200': { description: Sesión renovada }
+        '200': { description: Sesión renovada; el token anterior ya no autoriza }
         '401': { description: No autenticado }
-  /recognize:
+  /api/auth/logout:
     post:
-      summary: Reconocer una cara y registrar check-in si coincide con un empleado
+      summary: Revocar la sesión administrativa
+      security: [{ csrf: [] }]
+      responses:
+        '204': { description: Revocación confirmada o sesión ya cerrada }
+  /admin/kiosks:
+    get:
+      summary: Listar terminales sin códigos ni tokens
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200': { description: Terminales y fechas administrativas }
+    post:
+      summary: Crear terminal y emitir código de un solo uso, válido diez minutos
+      security: [{ cookieAuth: [], csrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label: { type: string, maxLength: 80 }
+      responses:
+        '201': { description: id, label, pairingCode y expiresAt }
+  /admin/kiosks/{id}:
+    delete:
+      summary: Revocar terminal y código pendientes
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      security: [{ cookieAuth: [], csrf: [] }]
+      responses:
+        '204': { description: Terminal revocada }
+        '404': { description: Terminal inexistente }
+  /kiosk/pair:
+    post:
+      summary: Canjear código y crear sesión independiente de kiosco
+      security: [{ csrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, minLength: 24, maxLength: 24 }
+      responses:
+        '200': { description: Terminal activa }
+        '400': { description: Código no válido, vencido o usado }
+  /kiosk/session:
+    get:
+      summary: Consultar si el kiosco está autorizado
+      security: [{ kioskCookie: [] }]
+      responses:
+        '200': { description: Terminal activa }
+        '401': { description: Terminal no vinculada, vencida o revocada }
+    delete:
+      summary: Revocar la terminal desde el propio dispositivo
+      security: [{ csrf: [] }]
+      responses:
+        '204': { description: Sesión revocada o inexistente }
+  /recognize-face:
+    post:
+      summary: Evaluar una captura con sesión de kiosco y guardar solo si la decisión es inequívoca
+      description: /recognize es un alias con la misma autorización y respuesta.
+      security: [{ kioskCookie: [], csrf: [] }]
       parameters:
         - in: header
           name: Idempotency-Key
-          schema: { type: string, maxLength: 120 }
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 128 }
       requestBody:
         required: true
         content:
@@ -49,10 +122,44 @@ paths:
               type: object
               required: [image]
               properties:
-                image: { type: string, description: Data URL de imagen }
+                image: { type: string, description: Data URL de JPEG o PNG de hasta 2 MiB y 2048 px por lado }
       responses:
-        '200': { description: Resultado de reconocimiento }
-        '400': { description: Imagen inválida }
+        '200':
+          description: Confirmación mínima sin resultados del proveedor ni ficha laboral
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, occurredAt, eventRef]
+                additionalProperties: false
+                properties:
+                  status: { const: accepted }
+                  firstName: { type: string }
+                  occurredAt: { type: string, format: date-time }
+                  eventRef: { type: string, format: uuid }
+        '400': { description: Imagen o referencia inválida }
+        '401': { description: Sin una sesión reconocida de kiosco }
+        '413': { description: Cuerpo demasiado grande }
+        '422': { description: No se guardó una asistencia; permitir repetir o pedir ayuda }
+        '429': { description: Cuota excedida }
+        '503': { description: No se pudo confirmar; reutilizar la misma clave para un reintento de esa captura }
+  /admin/checkins/manual:
+    post:
+      summary: Registrar asistencia no biométrica de un empleado activo con motivo y auditoría
+      security: [{ cookieAuth: [], csrf: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [employeeId, reason]
+              properties:
+                employeeId: { type: integer, minimum: 1 }
+                reason: { type: string, minLength: 1, maxLength: 240 }
+      responses:
+        '201': { description: Asistencia registrada }
+        '409': { description: Empleado no disponible o inactivo }
   /api/employees:
     get:
       summary: Listar empleados
@@ -62,35 +169,36 @@ paths:
         '401': { description: No autenticado }
     post:
       summary: Registrar empleado y rostro
-      security: [{ cookieAuth: [] }]
-      parameters:
-        - in: header
-          name: Idempotency-Key
-          schema: { type: string, maxLength: 120 }
+      security: [{ cookieAuth: [], csrf: [] }]
       responses:
         '201': { description: Empleado creado }
         '409': { description: Empleado duplicado }
+  /api/admin/employees/import:
+    post:
+      summary: Importar empleados desde CSV UTF-8 acotado
+      security: [{ cookieAuth: [], csrf: [] }]
+      responses:
+        '201': { description: Totales creados, omitidos y errores por fila }
+        '400': { description: Formato o estructura inválidos }
+        '413': { description: CSV demasiado grande }
   /api/admin/face-diagnostics:
     get:
-      summary: Diagnóstico de sincronización facial
+      summary: Diagnóstico administrativo de vínculos locales
       security: [{ cookieAuth: [] }]
       responses:
-        '200': { description: Subjects y image IDs por empleado }
+        '200': { description: Referencias faciales locales por empleado }
   /api/admin/face-diagnostics/{id}:
     patch:
-      summary: Reasignar un subject de CompreFace
-      security: [{ cookieAuth: [] }]
+      summary: Cambiar sujeto y verificar la imagen si se proporciona
+      security: [{ cookieAuth: [], csrf: [] }]
       parameters:
-        - in: path
-          name: id
-          required: true
-          schema: { type: integer }
+        - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
-        '200': { description: Empleado actualizado }
-        '409': { description: Subject ya utilizado }
+        '200': { description: Empleado actualizado; sin imagen queda pendiente }
+        '409': { description: Sujeto ya utilizado }
+        '422': { description: El motor no comprobó el vínculo }
 components:
   securitySchemes:
-    cookieAuth:
-      type: apiKey
-      in: cookie
-      name: faceapp_session
+    cookieAuth: { type: apiKey, in: cookie, name: __Host-faceapp_session }
+    kioskCookie: { type: apiKey, in: cookie, name: __Host-faceapp_kiosk }
+    csrf: { type: apiKey, in: header, name: X-CSRF-Token }

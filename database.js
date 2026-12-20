@@ -1,6 +1,11 @@
 import 'dotenv/config';
+import { createKioskStore } from './src/kiosk-store.js';
+import {
+  adminCredentialsConfigured, hashSessionToken, sessionToken, sessionView,
+  SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, validSessionToken
+} from './src/session-time-policy.js';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +19,7 @@ if (configuredPath !== ':memory:') {
 }
 
 const database = new DatabaseSync(configuredPath);
-database.exec('PRAGMA foreign_keys = ON');
+database.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000');
 if (configuredPath !== ':memory:') {
   database.exec('PRAGMA journal_mode = WAL');
 }
@@ -80,6 +85,31 @@ database.exec(`
   );
 `);
 
+// The previous schema had no evidence of an absolute issuance deadline.
+database.exec('BEGIN IMMEDIATE');
+try {
+  const sessionColumns = database.prepare('PRAGMA table_info(sessions)').all();
+  if (!sessionColumns.some(({ name }) => name === 'absolute_expires_at')) {
+    database.exec('ALTER TABLE sessions ADD COLUMN absolute_expires_at INTEGER');
+    database.exec('DELETE FROM sessions');
+  }
+  if (!sessionColumns.some(({ name }) => name === 'session_id')) {
+    database.exec('ALTER TABLE sessions ADD COLUMN session_id TEXT');
+  }
+  database.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_session_id ON sessions(session_id);
+    CREATE TABLE IF NOT EXISTS retired_admin_tokens (
+      token_hash TEXT PRIMARY KEY NOT NULL,
+      session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_retired_admin_tokens_session ON retired_admin_tokens(session_id);
+  `);
+  database.exec('COMMIT');
+} catch (error) {
+  database.exec('ROLLBACK');
+  throw error;
+}
+
 const employeeColumns = new Set(database.prepare('PRAGMA table_info(empleados)').all().map((column) => column.name));
 for (const column of [
   ['activo', 'INTEGER NOT NULL DEFAULT 1'],
@@ -89,6 +119,15 @@ for (const column of [
 ]) {
   if (!employeeColumns.has(column[0])) database.exec(`ALTER TABLE empleados ADD COLUMN ${column[0]} ${column[1]}`);
 }
+
+const attendanceColumns = new Set(database.prepare('PRAGMA table_info(check_ins)').all().map(({ name }) => name));
+for (const name of ['idempotency_key', 'method', 'manual_reason', 'event_ref']) {
+  if (!attendanceColumns.has(name)) database.exec(`ALTER TABLE check_ins ADD COLUMN ${name} TEXT`);
+}
+database.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_check_ins_idempotency_key ON check_ins(idempotency_key) WHERE idempotency_key IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_check_ins_event_ref ON check_ins(event_ref) WHERE event_ref IS NOT NULL;
+`);
 
 // Move employees created by older versions into their dedicated table.
 database.exec(`
@@ -111,7 +150,7 @@ function hashPassword(password) {
 export function verifyPassword(password, storedHash) {
   if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
   const [saltHex, hashHex] = storedHash.split(':');
-  if (!saltHex || !hashHex) return false;
+  if (!/^[0-9a-f]{32}$/.test(saltHex || '') || !/^[0-9a-f]{128}$/.test(hashHex || '') || storedHash.split(':').length !== 2) return false;
 
   const expected = Buffer.from(hashHex, 'hex');
   const actual = scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
@@ -169,38 +208,46 @@ function seedAdmin() {
   const displayName = process.env.ADMIN_DISPLAY_NAME?.trim() || 'Administrador';
 
   if (!username || !password) {
+    database.exec('DELETE FROM sessions');
     adminConfiguration.issue = 'missing_credentials';
     console.warn('⚠️ Administración deshabilitada: configura ADMIN_USERNAME y ADMIN_PASSWORD en el entorno.');
     return;
   }
 
   if (password.length < 12) {
+    database.exec('DELETE FROM sessions');
     adminConfiguration.issue = 'weak_password';
     console.warn('⚠️ Administración deshabilitada: ADMIN_PASSWORD debe tener al menos 12 caracteres.');
     return;
   }
 
-  const existingAdmin = database.prepare("SELECT * FROM users WHERE role = 'admin' LIMIT 1").get();
-  if (existingAdmin) {
-    const passwordChanged = !verifyPassword(password, existingAdmin.password_hash);
-    database.prepare(`
-      UPDATE users SET username = ?, display_name = ?, password_hash = ? WHERE id = ?
-    `).run(
-      username,
-      displayName,
-      passwordChanged ? hashPassword(password) : existingAdmin.password_hash,
-      existingAdmin.id
-    );
-    if (passwordChanged) database.prepare('DELETE FROM sessions WHERE user_id = ?').run(existingAdmin.id);
-    adminConfiguration.configured = true;
-    adminConfiguration.issue = null;
-    return;
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const existingAdmin = database.prepare("SELECT * FROM users WHERE role = 'admin' LIMIT 1").get();
+    if (existingAdmin) {
+      const passwordChanged = !verifyPassword(password, existingAdmin.password_hash);
+      database.prepare(`
+        UPDATE users SET username = ?, display_name = ?, password_hash = ? WHERE id = ?
+      `).run(
+        username,
+        displayName,
+        passwordChanged ? hashPassword(password) : existingAdmin.password_hash,
+        existingAdmin.id
+      );
+      if (passwordChanged || existingAdmin.username !== username) {
+        database.prepare('DELETE FROM sessions WHERE user_id = ?').run(existingAdmin.id);
+      }
+    } else {
+      database.prepare(`
+        INSERT INTO users (username, password_hash, display_name, role)
+        VALUES (?, ?, ?, 'admin')
+      `).run(username, hashPassword(password), displayName);
+    }
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
   }
-
-  database.prepare(`
-    INSERT INTO users (username, password_hash, display_name, role)
-    VALUES (?, ?, ?, 'admin')
-  `).run(username, hashPassword(password), displayName);
   adminConfiguration.configured = true;
   adminConfiguration.issue = null;
 }
@@ -215,42 +262,68 @@ export function findAdminByUsername(username) {
   `).get(username);
 }
 
-function hashToken(token) {
-  return createHash('sha256').update(token).digest('hex');
-}
-
 export function createSession(userId) {
+  if (!adminConfiguration.configured || !adminCredentialsConfigured()) return null;
   const now = Date.now();
   database.prepare('DELETE FROM sessions WHERE CAST(expires_at AS INTEGER) <= ?').run(now);
-  const token = randomBytes(32).toString('base64url');
-  const expiresAtMs = now + 8 * 60 * 60 * 1000;
-  database.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
-    .run(hashToken(token), userId, expiresAtMs);
-  return { token, expiresAt: new Date(expiresAtMs).toISOString() };
+  const token = sessionToken();
+  const absoluteDeadline = now + SESSION_ABSOLUTE_MS;
+  const idleDeadline = now + SESSION_IDLE_MS;
+  const inserted = database.prepare(`
+    INSERT INTO sessions (token_hash, user_id, expires_at, absolute_expires_at, session_id)
+    SELECT ?, id, ?, ?, ? FROM users WHERE id = ? AND role = 'admin'
+  `).run(hashSessionToken(token), idleDeadline, absoluteDeadline, sessionToken(), userId);
+  return inserted.changes ? sessionView(token, absoluteDeadline, idleDeadline, now) : null;
+}
+
+function advanceSession(token, rotate) {
+  if (!adminConfiguration.configured || !adminCredentialsConfigured() || !validSessionToken(token)) return null;
+  const replacement = rotate ? sessionToken() : token;
+  const previousHash = hashSessionToken(token);
+  if (rotate) database.exec('BEGIN IMMEDIATE');
+  try {
+    const now = Date.now();
+    const updated = database.prepare(`
+      UPDATE sessions
+      SET token_hash = ?, expires_at = MIN(absolute_expires_at, MAX(CAST(expires_at AS INTEGER), ?))
+      WHERE token_hash = ? AND CAST(expires_at AS INTEGER) > ? AND absolute_expires_at > ?
+        AND EXISTS (SELECT 1 FROM users WHERE users.id = user_id AND role = 'admin')
+      RETURNING user_id, expires_at, absolute_expires_at, session_id
+    `).get(hashSessionToken(replacement), now + SESSION_IDLE_MS, previousHash, now, now);
+    const user = updated
+      ? publicUser(database.prepare("SELECT * FROM users WHERE id = ? AND role = 'admin'").get(updated.user_id))
+      : null;
+    if (rotate) {
+      // A predecessor may revoke its lineage, but can no longer authenticate.
+      if (user) database.prepare('INSERT INTO retired_admin_tokens (token_hash, session_id) VALUES (?, ?)')
+        .run(previousHash, updated.session_id);
+      database.exec('COMMIT');
+    }
+    if (!user) return null;
+    return rotate ? { ...sessionView(replacement, updated.absolute_expires_at, updated.expires_at, now), user } : user;
+  } catch (error) {
+    if (rotate) database.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function getUserBySession(token) {
-  if (!token) return null;
-  const row = database.prepare(`
-    SELECT users.*
-    FROM sessions
-    JOIN users ON users.id = sessions.user_id
-    WHERE sessions.token_hash = ? AND CAST(sessions.expires_at AS INTEGER) > ?
-    LIMIT 1
-  `).get(hashToken(token), Date.now());
-  return publicUser(row);
+  return advanceSession(token, false);
 }
 
 export function refreshSession(token) {
-  const user = getUserBySession(token);
-  if (!user) return null;
-  const expiresAtMs = Date.now() + 8 * 60 * 60 * 1000;
-  database.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(expiresAtMs, hashToken(token));
-  return { ...user, expiresAt: new Date(expiresAtMs).toISOString() };
+  return advanceSession(token, true);
 }
 
 export function deleteSession(token) {
-  if (token) database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+  if (!validSessionToken(token)) return;
+  const digest = hashSessionToken(token);
+  database.prepare(`
+    DELETE FROM sessions WHERE session_id IN (
+      SELECT session_id FROM sessions WHERE token_hash = ?
+      UNION SELECT session_id FROM retired_admin_tokens WHERE token_hash = ?
+    )
+  `).run(digest, digest);
 }
 
 export function createEmployee({ displayName, employeeCode, comprefaceSubject, comprefaceImageId }) {
@@ -305,7 +378,7 @@ export function getEmployeeBySubject(subject) {
 
 export function reassignEmployeeSubject({ employeeId, comprefaceSubject, comprefaceImageId = null }) {
   const result = database.prepare(`
-    UPDATE empleados SET compreface_subject = ?, compreface_image_id = COALESCE(?, compreface_image_id), updated_at = CURRENT_TIMESTAMP
+    UPDATE empleados SET compreface_subject = ?, compreface_image_id = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `).run(comprefaceSubject, comprefaceImageId, employeeId);
   return result.changes ? getEmployeeById(employeeId) : null;
@@ -341,6 +414,74 @@ export function updateEmployee({ id, displayName, employeeCode }) {
     WHERE id = ?
   `).run(displayName, employeeCode, id);
   return result.changes ? getEmployeeById(id) : null;
+}
+
+export function findAttendanceCandidate(subject) {
+  const row = database.prepare(`
+    SELECT id, compreface_image_id FROM empleados
+    WHERE compreface_subject = ? AND activo = 1 AND NULLIF(compreface_image_id,'') IS NOT NULL
+  `).get(subject);
+  return row ? { employeeId: row.id, imageId: row.compreface_image_id } : null;
+}
+
+function attendanceTransaction(work) {
+  // Obtain the write lock before reading policy state, including in another process.
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    database.exec('COMMIT');
+    return result;
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+const attendanceDate = (value) => new Date(value.replace(' ', 'T') + 'Z').toISOString();
+
+export function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity, detectionProbability,
+  idempotencyKey, kioskId, sessionDigest, signal }) {
+  return attendanceTransaction(() => {
+    const employee = database.prepare(`
+      SELECT id, nombre_completo FROM empleados WHERE id = ? AND activo = 1
+        AND compreface_subject = ? AND compreface_image_id = ?
+    `).get(employeeId, subject, imageId);
+    if (!employee) return null;
+    const terminal = database.prepare(`
+      SELECT id FROM kiosk_terminals WHERE id = ? AND revoked_at IS NULL
+        AND session_digest = ? AND julianday(session_expires_at) > julianday('now')
+    `).get(kioskId, sessionDigest);
+    if (!terminal || signal?.aborted) return null;
+    const inserted = database.prepare(`
+      INSERT INTO check_ins (empleado_id, similarity, detection_probability, idempotency_key, method, event_ref)
+      VALUES (?, ?, ?, ?, 'face', ?) ON CONFLICT DO NOTHING
+      RETURNING id, empleado_id, checked_in_at, event_ref
+    `).get(employeeId, similarity, detectionProbability, idempotencyKey, randomUUID());
+    const row = inserted || database.prepare(`
+      SELECT id, empleado_id, checked_in_at, event_ref FROM check_ins WHERE idempotency_key = ? AND method = 'face'
+    `).get(idempotencyKey);
+    if (!row || row.empleado_id !== employee.id) return null;
+    return { eventRef: row.event_ref, displayName: employee.nombre_completo, checkedInAt: attendanceDate(row.checked_in_at) };
+  });
+}
+
+export function createManualCheckIn({ employeeId, reason, actorUserId }) {
+  const explanation = typeof reason === 'string' ? reason.trim() : '';
+  if (!explanation || explanation.length > 240 || !Number.isSafeInteger(actorUserId) || actorUserId < 1) {
+    throw Object.assign(new Error('invalid_manual_attendance'), { statusCode: 400 });
+  }
+  return attendanceTransaction(() => {
+    if (!database.prepare('SELECT id FROM empleados WHERE id = ? AND activo = 1').get(employeeId)) return null;
+    const row = database.prepare(`
+      INSERT INTO check_ins (empleado_id, method, manual_reason) VALUES (?, 'manual', ?)
+      RETURNING id, empleado_id, checked_in_at
+    `).get(employeeId, explanation);
+    database.prepare(`
+      INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
+      VALUES (?, 'employee.manual_check_in', 'employee', ?, ?)
+    `).run(actorUserId, employeeId, JSON.stringify({ eventId: row.id }));
+    return { id: row.id, employeeId: row.empleado_id, checkedInAt: attendanceDate(row.checked_in_at) };
+  });
 }
 
 export function createCheckIn({ employeeId, similarity, detectionProbability }) {
@@ -451,8 +592,8 @@ export function listCheckIns({ from, to, employeeId, page = 1, pageSize = 20 } =
   const total = database.prepare(`SELECT COUNT(*) AS total FROM check_ins ${where}`).get(...params).total;
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
   const safeSize = Math.min(100, Math.max(1, Number.parseInt(pageSize, 10) || 20));
-  const rows = database.prepare(`SELECT check_ins.id, check_ins.checked_in_at, check_ins.similarity, check_ins.detection_probability, empleados.id AS employee_id, empleados.nombre_completo AS display_name, empleados.legajo AS employee_code FROM check_ins JOIN empleados ON empleados.id = check_ins.empleado_id ${where} ORDER BY check_ins.checked_in_at DESC, check_ins.id DESC LIMIT ? OFFSET ?`).all(...params, safeSize, (safePage - 1) * safeSize);
-  return { page: safePage, pageSize: safeSize, total: Number(total), items: rows.map((row) => ({ id: row.id, checkedInAt: row.checked_in_at, similarity: row.similarity, detectionProbability: row.detection_probability, employeeId: row.employee_id, displayName: row.display_name, employeeCode: row.employee_code })) };
+  const rows = database.prepare(`SELECT check_ins.id, check_ins.checked_in_at, check_ins.similarity, check_ins.detection_probability, check_ins.method, empleados.id AS employee_id, empleados.nombre_completo AS display_name, empleados.legajo AS employee_code FROM check_ins JOIN empleados ON empleados.id = check_ins.empleado_id ${where} ORDER BY check_ins.checked_in_at DESC, check_ins.id DESC LIMIT ? OFFSET ?`).all(...params, safeSize, (safePage - 1) * safeSize);
+  return { page: safePage, pageSize: safeSize, total: Number(total), items: rows.map((row) => ({ id: row.id, checkedInAt: row.checked_in_at, similarity: row.similarity, detectionProbability: row.detection_probability, method: row.method || null, employeeId: row.employee_id, displayName: row.display_name, employeeCode: row.employee_code })) };
 }
 
 export function getDashboardReport(filters = {}) {
@@ -466,3 +607,5 @@ export function getDashboardReport(filters = {}) {
 export function closeDatabase() {
   database.close();
 }
+
+export const kioskStore = await createKioskStore(database, false);

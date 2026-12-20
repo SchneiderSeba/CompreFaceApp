@@ -180,19 +180,19 @@ FaceApp/
 
 ## 🔐 Seguridad y Privacidad
 
-### Procesamiento de imágenes
-FaceApp envía las capturas al CompreFace auto-hosteado del proyecto:
+### Piloto supervisado
 
-- **CompreFace auto-hosteado** - Motor de IA desplegado en el VPS privado del proyecto
-- **Sin proveedores biométricos externos** - Las imágenes solo se procesan en la infraestructura configurada
-- **Almacenamiento temporal** - Las imágenes se guardan localmente
+- Un administrador habilita una tablet en **Terminales**. El código de vinculación se usa una sola vez y vence a los 10 minutos. La sesión de kiosco dura hasta 31 días y puede revocarse desde el panel, sin dar permisos administrativos al dispositivo.
+- El servidor solo registra una asistencia si hay una cara detectable, una coincidencia suficiente y separada de la segunda, una única referencia facial comprobada en CompreFace y un empleado activo. Vuelve a verificar el vínculo, el estado y la terminal antes de guardar. La tablet solo recibe el resultado mínimo; la bienvenida vence automáticamente y no se conserva al recargar.
+- La captura se valida como JPEG o PNG de hasta 2 MiB y 2048 px por lado y se reenvía normalizada, sin metadatos. La aplicación no guarda nuevas capturas en disco ni imprime datos de captura en los logs.
+- **Marcación manual** permite que un administrador registre a una persona activa luego de verificarla en forma presencial, con motivo y auditoría, sin captura ni puntuación biométrica.
+- La coincidencia **no acredita presencia**. No usar para autoservicio, apertura de puertas, pagos o sanciones hasta completar el piloto, calibrar en las tablets previstas y evaluar detección de presentación. Ver [privacidad, retención y puesta en marcha](PRIVACIDAD_PILOTO.md).
 
-### Configuración
-- **Variables de entorno** - Claves y endpoints configurables en `.env`
-- **Clave aislada** - La credencial de CompreFace permanece en el backend y no se envía al navegador
-- **Acceso por rol** - Solo administradores autenticados pueden registrar o listar empleados
-- **Sesiones seguras** - Cookies HTTP-only con vencimiento y contraseñas derivadas mediante scrypt
-- **Control total** - Tú decides dónde y cómo se almacenan los datos
+### Administración
+
+Las sesiones de administración se renuevan por actividad, vencen a los 30 minutos de inactividad o a las 8 horas del inicio de sesión y rotan el token al renovar. Deshabilitar administración o cambiar credenciales invalida sus sesiones. El cierre confirma la revocación en servidor. Las escrituras requieren un `Origin` permitido y el token CSRF de `GET /csrf-token`.
+
+La clave del motor permanece en el backend. El servicio y su base deben quedar en una red privada o detrás de controles de acceso explícitos. Ver [configuración de CompreFace](CompreFaceDok/README.md).
 
 ---
 
@@ -208,23 +208,24 @@ FaceApp envía las capturas al CompreFace auto-hosteado del proyecto:
   - Body: `{ image: string (base64), name: string, employeeCode: string }`
   - Response: Detalles del rostro agregado con `image_id`
   
-- **POST `/recognize`** - Busca coincidencias en la galería de rostros
-  - Cuando el rostro coincide con un registro de `empleados`, crea una entrada en `check_ins` y devuelve `matchedEmployee` y `checkIn`.
+- **POST `/recognize-face`** (alias `/recognize`) - Solo kiosco activo. Exige `Idempotency-Key` de 16–128 caracteres; una aceptación devuelve únicamente `status`, `firstName`, `occurredAt` y `eventRef`. Un resultado incierto no se guarda.
+- **GET/POST/DELETE `/admin/kiosks`** - Listado y creación; el borrado en `/admin/kiosks/:id` revoca la terminal. **GET/DELETE `/kiosk/session`** consulta o cierra la sesión del dispositivo; **POST `/kiosk/pair`** canjea el código.
+- **POST `/admin/checkins/manual`** - Marcación no biométrica de un empleado activo, con motivo obligatorio y auditoría.
 - **PATCH `/api/employees/:id`** - Edita el nombre y legajo de un empleado (solo admin).
 - **PATCH `/api/employees/:id/status`** - Desactiva o reactiva un empleado sin borrar su historial.
 - **POST `/api/employees/:id/face`** / **DELETE `/api/employees/:id/face`** - Reemplaza o elimina su rostro en CompreFace.
-- **POST `/api/admin/employees/import`** - Importa empleados desde CSV/XLS/XLSX y devuelve filas inválidas para corrección.
+- **POST `/api/admin/employees/import`** - Importa únicamente CSV UTF-8 (coma o punto y coma, columnas nombre y legajo, hasta 256 KiB y 1.000 filas). Devuelve creados, omitidos y errores por fila. Excel debe exportarse a CSV.
 - **GET `/api/admin/audit-log`** - Consulta auditoría de altas, ediciones, bajas, reactivaciones y cambios faciales.
 - **POST `/api/auth/refresh`** - Renueva una sesión administrativa activa.
 - **GET `/api/admin/face-diagnostics`** - Muestra subjects, image IDs y estado de sincronización.
 - **PATCH `/api/admin/face-diagnostics/:id`** - Reasigna un subject legacy a un empleado.
 - **GET `/api/admin/reports`** - Devuelve métricas filtrables por período, fechas y empleado.
 - **GET `/api/admin/check-ins`** - Historial paginado server-side con similitud y probabilidad de detección.
-- **GET `/api/admin/reports/daily.csv`** - Descarga un reporte CSV filtrable.
+- **GET `/api/admin/reports/daily.csv`** - Descarga un reporte CSV filtrable que trata campos de usuario como texto en la planilla. La exportación completa paginada corresponde al apartado 3 del análisis.
 
 La especificación OpenAPI está en `openapi.yaml`. Las altas y reconocimientos aceptan `Idempotency-Key` para evitar duplicados por reintentos.
 
-El panel `/admin/employees` incluye búsqueda, filtros por estado, ordenamiento, importación de hojas de cálculo, edición validada, reemplazo/eliminación de rostros y desactivación reversible. Las bajas son lógicas y preservan los check-ins y la auditoría.
+El panel `/admin/employees` incluye búsqueda, filtros por estado, ordenamiento, importación de CSV, edición validada, reemplazo/eliminación de rostros y desactivación reversible. Las bajas son lógicas y preservan los check-ins y la auditoría.
 
 El dashboard permite consultar vistas de día, semana, mes y rango personalizado; filtrar por empleado/fechas; consultar primeros ingresos, tardanzas, empleados activos y ausencias; y exportar el detalle de check-ins a CSV. El envío automático por correo requiere conectar un proveedor SMTP/transactional y no se activa por defecto para no almacenar credenciales en el repositorio.
 
@@ -239,7 +240,9 @@ El dashboard permite consultar vistas de día, semana, mes y rango personalizado
 ### Rutas de la interfaz
 
 - `/` - Reconocimiento facial y check-in.
-- `/welcome` - Confirmación del empleado reconocido.
+- `/welcome` - Confirmación temporal. Recargar no recupera los datos anteriores.
+- `/admin/terminals` - Habilitación y revocación de kioscos.
+- **Marcación manual** en el panel de administración ofrece la alternativa sin biometría.
 - `/admin/charts` - Dashboard protegido con métricas de ingresos.
 - `/admin/employees` - Alta, listado y edición de empleados.
 
@@ -327,16 +330,12 @@ graph TD
 
 ```mermaid
 graph TD
-    A[Abre la app] --> B[Selecciona modo Reconocer]
-    B --> C[Permite acceso a webcam]
-    C --> D[Captura foto del rostro]
-    D --> E[Envía a /recognize]
-    E --> F[CompreFace busca coincidencias]
-    F --> G{Encontró match?}
-    G -->|Sí| H[Muestra nombre y similitud]
-    G -->|No| I[Indica que no se reconoció]
-    H --> J[Puede intentar con otro rostro]
-    I --> J
+    A[Tablet vinculada] --> B[Captura supervisada]
+    B --> C[Valida imagen y sesión]
+    C --> D[Motor devuelve candidatos]
+    D --> E{Una cara, coincidencia clara y vínculo activo?}
+    E -->|Sí| F[Guarda y muestra confirmación temporal]
+    E -->|No| G[No guarda; repetir o pedir marcación manual]
 ```
 
 </td>
@@ -360,9 +359,12 @@ Crear archivo `.env` en la raíz:
 
 ```env
 PORT=3000
-COMPREFACE_URL=https://compreface.schneidersebastian.com
-COMPREFACE_PORT=443
-COMPREFACE_DETECTION_THRESHOLD=0.6
+COMPREFACE_URL=http://127.0.0.1
+COMPREFACE_PORT=8000
+COMPREFACE_DETECTION_THRESHOLD=0.8
+COMPREFACE_SIMILARITY_THRESHOLD=0.90
+COMPREFACE_AMBIGUITY_MARGIN=0.08
+COMPREFACE_TIMEOUT_MS=8000
 COMPRE_FACE_API_KEY=tu_api_key_aqui
 COMPREFACE_API_KEY_ENV=COMPRE_FACE_API_KEY
 CLIENT_ORIGIN=http://localhost:3000,http://localhost:5173,https://comprefacefront-production.up.railway.app,https://facerecognize.schneidersebastian.com
@@ -395,26 +397,22 @@ Railway no lee el archivo `.env` local. Configura estas variables en el servicio
 - `COMPRE_FACE_API_KEY`: clave del servicio de reconocimiento.
 - `COMPREFACE_URL`: `https://compreface.schneidersebastian.com`.
 - `COMPREFACE_PORT`: `443`.
-- `COMPREFACE_DETECTION_THRESHOLD`: confianza mínima del detector; `0.6` funciona mejor con cámaras web y poca luz.
-- `CLIENT_ORIGIN`: URL pública del frontend (se pueden separar varias con comas).
+- `COMPREFACE_DETECTION_THRESHOLD`: confianza mínima del detector. `COMPREFACE_SIMILARITY_THRESHOLD` (0.90), `COMPREFACE_AMBIGUITY_MARGIN` (0.08) y `COMPREFACE_TIMEOUT_MS` (8000) son parámetros conservadores iniciales del código, no una calibración para producción.
+- `CLIENT_ORIGIN`: orígenes HTTPS exactos del frontend (separados por comas), incluido el del backend si sirve la interfaz. Producción no admite orígenes por defecto.
+- `COOKIE_CROSS_SITE`: usar `true` solo si frontend y API son realmente de sitios distintos; exige HTTPS y un navegador que acepte estas cookies. Preferir mismo sitio.
+- `TRUST_PROXY_HOPS`: vacío o 0 por defecto; no aceptar IP reenviada hasta verificar el número de saltos y que el backend no admita acceso por rutas alternativas. Las cuotas en memoria están diseñadas para una réplica.
 
 Para conservar usuarios y sesiones entre despliegues, monta un volumen de Railway. La aplicación usa automáticamente `RAILWAY_VOLUME_MOUNT_PATH`; también se puede definir `DATABASE_PATH` de forma explícita, por ejemplo `/data/faceapp.sqlite`.
 
 Si faltan las credenciales administrativas o la clave de CompreFace, el proceso permanece activo y la funcionalidad afectada responde con `503`. El endpoint `/api/health/live` comprueba únicamente que el backend esté funcionando; `/api/health` informa además el estado de CompreFace y del administrador.
 
-Crear archivo `FrontEnd/faceApp/.env`:
+El frontend usa el mismo origen por defecto (Vite reenvía al backend local en desarrollo). Si se sirve desde otro host, configurar `VITE_API_URL` en la compilación, por ejemplo en `FrontEnd/faceApp/.env`:
 
 ```env
 VITE_API_URL=http://localhost:3000
 ```
 
-Crear archivo `CompreFaceDok/.env` (opcional, tiene valores por defecto):
-
-```env
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=password
-POSTGRES_DB=facerecognition
-```
+Para instalar el motor local, copiá `CompreFaceDok/.env.example` a `CompreFaceDok/.env` y configurá un `postgres_password` exclusivo. Consultá la [guía del motor](CompreFaceDok/README.md) para los builds alternativos. No subas valores reales a Git.
 
 ### 3️⃣ Comprobar CompreFace
 

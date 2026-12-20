@@ -8,3 +8,9 @@ FrontEnd/faceApp/dist/
 TempImage/
 temp_*.jpg
 data/
+
+# Local biometric material and database exports; do not commit real subjects or backups.
+.local-biometric/
+biometric-samples/
+*.pgdump
+*.dump

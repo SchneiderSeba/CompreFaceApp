@@ -1,56 +1,34 @@
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const folderPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'TempImage');
+const intervalMs = 5 * 60 * 1000;
 
-/**
- * Script para limpiar la carpeta TempImage cada 5 minutos
- */
-export function cleanTempFolder() {
-  const folderPath = path.join(__dirname, "TempImage");
-  const msInFiveMinutes = 5 * 60 * 1000; // 300,000 ms
-
-  // Verificar si la carpeta existe antes de intentar leerla
-  if (!fs.existsSync(folderPath)) {
-    console.log(`La carpeta ${folderPath} no existe. Creándola...`);
-    fs.mkdirSync(folderPath, { recursive: true });
+export async function cleanTempFolder() {
+  let removed = 0;
+  let failures = 0;
+  let entries;
+  try {
+    entries = await fs.readdir(folderPath, { withFileTypes: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn(JSON.stringify({ code: 'TEMP_CLEANUP_UNAVAILABLE' }));
     return;
   }
-
-  fs.readdir(folderPath, (err, files) => {
-    if (err) {
-      console.error("Error al leer la carpeta TempImage:", err);
-      return;
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    try {
+      const file = path.join(folderPath, entry.name);
+      const stats = await fs.lstat(file);
+      if (stats.isFile() && Date.now() - stats.mtimeMs > intervalMs) {
+        await fs.unlink(file);
+        removed++;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') failures++;
     }
-
-    const now = Date.now();
-
-    files.forEach((file) => {
-      const filePath = path.join(folderPath, file);
-      
-      fs.stat(filePath, (err, stats) => {
-        if (err) {
-          console.error(`Error al obtener stats de ${file}:`, err);
-          return;
-        }
-
-        // Si el archivo es más viejo que 5 minutos, eliminarlo
-        if (now - stats.mtimeMs > msInFiveMinutes) {
-          fs.unlink(filePath, (err) => {
-            if (err) console.error(`No se pudo eliminar ${file}:`, err);
-            else console.log(`Archivo temporal eliminado por antigüedad: ${file}`);
-          });
-        }
-      });
-    });
-  });
+  }
+  if (removed || failures) console.info(JSON.stringify({ code: 'TEMP_CLEANUP_SUMMARY', removed, failures }));
 }
 
-const fiveMin = 5 * 60 * 1000;
-
-// Ejecutar cada 5 minutos (300,000 milisegundos)
-const cleanupInterval = setInterval(cleanTempFolder, fiveMin);
-cleanupInterval.unref();
-
-// Ejecutar una vez al arrancar el servidor
+setInterval(cleanTempFolder, intervalMs).unref();

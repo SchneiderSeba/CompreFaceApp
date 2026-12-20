@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import axios from 'axios';
+import { api, API_URL, fileAsDataURL, isApiError } from '../api';
+import { KioskAdmin } from './KioskAdmin';
+import { ManualCheckIn } from './ManualCheckIn';
 import { AddManually } from './AddManually';
 import type { AuthUser, DashboardStats, Employee, FaceDiagnostic, CheckInPage } from '../types';
 import './AdminDashboard.css';
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://comprefaceapp-production-a8a0.up.railway.app';
-
 interface AdminDashboardProps {
   user: AuthUser;
-  section: 'charts' | 'employees';
+  section: 'charts' | 'employees' | 'kiosks';
   onNavigate: (path: string) => void;
   onLogout: () => void;
+  logoutError: string | null;
+  loggingOut: boolean;
   onUnauthorized: () => void;
 }
 
@@ -27,6 +29,8 @@ export function AdminDashboard({
   section,
   onNavigate,
   onLogout,
+  logoutError,
+  loggingOut,
   onUnauthorized
 }: AdminDashboardProps) {
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -46,17 +50,23 @@ export function AdminDashboard({
   const [reportFilters, setReportFilters] = useState({ from: '', to: '', employeeId: '', period: 'week', page: '1' });
   const [employeeSearch, setEmployeeSearch] = useState('');
   const [employeeStatus, setEmployeeStatus] = useState('all');
+  const [importResult, setImportResult] = useState<{
+    created: number; omitted: number; errors: Array<{row: number; error: string}>;
+    omittedRows: Array<{row: number; reason: string}>;
+  } | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [employeeSort, setEmployeeSort] = useState('name');
   const importInputRef = useRef<HTMLInputElement>(null);
 
   const handleError = useCallback((unknownError: unknown) => {
-    if (axios.isAxiosError(unknownError)) {
-      if (unknownError.response?.status === 401 || unknownError.response?.status === 403) {
+    if (isApiError(unknownError)) {
+      if (unknownError.response?.status === 401) {
         onUnauthorized();
       }
-      return unknownError.response?.data?.error || unknownError.message;
+      if (unknownError.response?.status === 429) return 'Demasiadas solicitudes. Reintenta más tarde.';
     }
-    return unknownError instanceof Error ? unknownError.message : 'No se pudieron cargar los datos';
+    return 'No se pudo completar la operación.';
   }, [onUnauthorized]);
 
   const loadDashboard = useCallback(async () => {
@@ -64,10 +74,10 @@ export function AdminDashboard({
     try {
       const params = Object.fromEntries(Object.entries(reportFilters).filter(([, value]) => value));
       const [employeeResponse, statsResponse, diagnosticsResponse, checkInResponse] = await Promise.all([
-        axios.get<{ employees: Employee[] }>(`${API_URL}/api/employees`, { withCredentials: true }),
-        axios.get<DashboardStats>(`${API_URL}/api/admin/reports`, { params, withCredentials: true }),
-        axios.get<{ diagnostics: FaceDiagnostic[] }>(`${API_URL}/api/admin/face-diagnostics`, { withCredentials: true }),
-        axios.get<CheckInPage>(`${API_URL}/api/admin/check-ins`, { params, withCredentials: true })
+        api.get<{ employees: Employee[] }>(`${API_URL}/api/employees`, { withCredentials: true }),
+        api.get<DashboardStats>(`${API_URL}/api/admin/reports`, { params, withCredentials: true }),
+        api.get<{ diagnostics: FaceDiagnostic[] }>(`${API_URL}/api/admin/face-diagnostics`, { withCredentials: true }),
+        api.get<CheckInPage>(`${API_URL}/api/admin/check-ins`, { params, withCredentials: true })
       ]);
       setEmployees(employeeResponse.data.employees);
       setStats(statsResponse.data);
@@ -104,7 +114,7 @@ export function AdminDashboard({
   const saveDiagnosticSubject = async (diagnostic: FaceDiagnostic) => {
     setDiagnosticSaving(true);
     try {
-      await axios.patch(`${API_URL}/api/admin/face-diagnostics/${diagnostic.employee.id}`, { subject: diagnosticSubject }, { withCredentials: true });
+      await api.patch(`${API_URL}/api/admin/face-diagnostics/${diagnostic.employee.id}`, { subject: diagnosticSubject }, { withCredentials: true });
       await loadDashboard();
     } catch (unknownError) {
       setEditError(handleError(unknownError));
@@ -126,22 +136,29 @@ export function AdminDashboard({
   const toggleEmployee = async (employee: Employee) => {
     if (!window.confirm(`${employee.active === false ? 'Reactivar' : 'Desactivar'} a ${employee.displayName}? El historial se conservará.`)) return;
     try {
-      await axios.patch(`${API_URL}/api/employees/${employee.id}/status`, { active: employee.active === false }, { withCredentials: true });
+      await api.patch(`${API_URL}/api/employees/${employee.id}/status`, { active: employee.active === false }, { withCredentials: true });
       await loadDashboard();
     } catch (unknownError) { setEditError(handleError(unknownError)); }
   };
 
   const importEmployees = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file) return;
-    const data = await file.arrayBuffer();
-    const dataBase64 = btoa(String.fromCharCode(...new Uint8Array(data)));
-    try {
-      const response = await axios.post(`${API_URL}/api/admin/employees/import`, { fileName: file.name, dataBase64 }, { withCredentials: true });
-      alert(`Importados: ${response.data.imported}. Filas con error: ${response.data.errors.length}. Las caras deberán registrarse desde el panel.`);
-      await loadDashboard();
-    } catch (unknownError) { setEditError(handleError(unknownError)); }
     event.target.value = '';
+    if (!file) return;
+    setImportResult(null);
+    setImportError(null);
+    if (!file.name.toLowerCase().endsWith('.csv') || file.size > 256 * 1024) {
+      setImportError('Selecciona un archivo CSV UTF-8 de hasta 256 KiB. No se admiten planillas Excel.');
+      return;
+    }
+    setImporting(true);
+    try {
+      const dataBase64 = (await fileAsDataURL(file)).split(',', 2)[1];
+      const { data } = await api.post<NonNullable<typeof importResult>>('/api/admin/employees/import', { fileName: file.name, dataBase64 });
+      setImportResult(data);
+      await loadDashboard();
+    } catch (unknownError) { setImportError(handleError(unknownError)); }
+    finally { setImporting(false); }
   };
 
   const saveEmployee = async (event: React.FormEvent) => {
@@ -150,7 +167,7 @@ export function AdminDashboard({
     setSaving(true);
     setEditError(null);
     try {
-      const response = await axios.patch<{ employee: Employee }>(
+      const response = await api.patch<{ employee: Employee }>(
         `${API_URL}/api/employees/${selectedEmployee.id}`,
         { displayName: editName, employeeCode: editCode },
         { withCredentials: true }
@@ -171,20 +188,22 @@ export function AdminDashboard({
   const replaceFace = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file || !selectedEmployee) return;
-    const data = await file.arrayBuffer();
-    const image = `data:${file.type || 'image/jpeg'};base64,${btoa(String.fromCharCode(...new Uint8Array(data)))}`;
+    event.target.value = '';
+    if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      setEditError('Selecciona una imagen JPEG o PNG de hasta 2 MiB.');
+      return;
+    }
     try {
-      await axios.post(`${API_URL}/api/employees/${selectedEmployee.id}/face`, { image }, { withCredentials: true });
+      await api.post(`/api/employees/${selectedEmployee.id}/face`, { image: await fileAsDataURL(file) });
       await loadDashboard();
       alert('Rostro reemplazado correctamente.');
     } catch (unknownError) { setEditError(handleError(unknownError)); }
-    event.target.value = '';
   };
 
   const removeFace = async () => {
     if (!selectedEmployee || !window.confirm('¿Eliminar el rostro facial de este empleado? El empleado y su historial se conservarán.')) return;
     try {
-      await axios.delete(`${API_URL}/api/employees/${selectedEmployee.id}/face`, { withCredentials: true });
+      await api.delete(`${API_URL}/api/employees/${selectedEmployee.id}/face`, { withCredentials: true });
       await loadDashboard();
       setSelectedEmployee(null);
     } catch (unknownError) { setEditError(handleError(unknownError)); }
@@ -219,10 +238,13 @@ export function AdminDashboard({
           >
             <span>♙</span> Empleados
           </button>
+          <button className={section === 'kiosks' ? 'active' : ''} onClick={() => onNavigate('/admin/terminals')}>
+            <span>▣</span> Terminales
+          </button>
         </nav>
         <div className="admin-sidebar-footer">
           <button onClick={() => onNavigate('/')}><span>←</span> Volver al check-in</button>
-          <button onClick={onLogout}><span>↪</span> Cerrar sesión</button>
+          <button onClick={onLogout} disabled={loggingOut}><span>↪</span> {loggingOut ? 'Cerrando…' : 'Cerrar sesión'}</button>
         </div>
       </aside>
 
@@ -230,7 +252,7 @@ export function AdminDashboard({
         <header className="admin-topbar">
           <div>
             <p className="app-kicker">Panel protegido</p>
-            <h2>{section === 'charts' ? 'Resumen de actividad' : 'Gestión de empleados'}</h2>
+            <h2>{section === 'charts' ? 'Resumen de actividad' : section === 'employees' ? 'Gestión de empleados' : 'Terminales de asistencia'}</h2>
           </div>
           <div className="admin-identity">
             <span>{user.displayName.charAt(0).toUpperCase()}</span>
@@ -238,8 +260,10 @@ export function AdminDashboard({
           </div>
         </header>
 
-        {loading && <div className="admin-state">Cargando información…</div>}
-        {error && <div className="admin-state admin-state--error">{error}</div>}
+        {logoutError && <p role="alert" className="admin-state admin-state--error">{logoutError}</p>}
+        {section === 'kiosks' && <KioskAdmin onUnauthorized={onUnauthorized} />}
+        {section !== 'kiosks' && loading && <div className="admin-state">Cargando información…</div>}
+        {section !== 'kiosks' && error && <div className="admin-state admin-state--error">{error}</div>}
 
         {!loading && !error && section === 'charts' && stats && (
           <div className="admin-content">
@@ -310,7 +334,7 @@ export function AdminDashboard({
             </section>
             <section className="dashboard-panel recent-panel">
               <div className="panel-heading"><div><p className="app-kicker">Historial paginado</p><h3>Detalle de check-ins</h3></div><span>{checkIns.total} registros</span></div>
-              {checkIns.items.length === 0 ? <p className="admin-empty">No hay registros para los filtros seleccionados.</p> : <div className="recent-list">{checkIns.items.map((item) => <div key={item.id}><span className="employee-avatar">{item.displayName.charAt(0).toUpperCase()}</span><span><strong>{item.displayName}</strong><small>{item.employeeCode} · {formatDateTime(item.checkedInAt)}</small></span><b>{item.similarity == null ? '—' : `${(item.similarity * 100).toFixed(1)}%`}</b><small>Detección: {item.detectionProbability == null ? '—' : `${(item.detectionProbability * 100).toFixed(1)}%`}</small></div>)}</div>}
+              {checkIns.items.length === 0 ? <p className="admin-empty">No hay registros para los filtros seleccionados.</p> : <div className="recent-list">{checkIns.items.map((item) => <div key={item.id}><span className="employee-avatar">{item.displayName.charAt(0).toUpperCase()}</span><span><strong>{item.displayName}</strong><small>{item.employeeCode} · {formatDateTime(item.checkedInAt)}</small></span><b>{item.similarity == null ? '—' : `${(item.similarity * 100).toFixed(1)}%`}</b><small>{item.method === 'manual' ? 'Marcación manual' : item.method === 'face' ? 'Marcación facial' : 'Método no registrado'} · Detección: {item.detectionProbability == null ? '—' : `${(item.detectionProbability * 100).toFixed(1)}%`}</small></div>)}</div>}
               <div className="modal-actions"><button className="secondary-action" disabled={checkIns.page <= 1} onClick={() => setReportFilters((current) => ({ ...current, page: String(checkIns.page - 1) }))}>Anterior</button><span>Página {checkIns.page}</span><button className="secondary-action" disabled={checkIns.page * checkIns.pageSize >= checkIns.total} onClick={() => setReportFilters((current) => ({ ...current, page: String(checkIns.page + 1) }))}>Siguiente</button></div>
             </section>
           </div>
@@ -318,6 +342,7 @@ export function AdminDashboard({
 
         {!loading && !error && section === 'employees' && (
           <div className="admin-content">
+            <ManualCheckIn employees={employees} onRecorded={loadDashboard} onUnauthorized={onUnauthorized} />
             <AddManually
               onUnauthorized={onUnauthorized}
               onEmployeeCreated={employeeCreated}
@@ -327,8 +352,18 @@ export function AdminDashboard({
             <section className="dashboard-panel employee-table-panel">
               <div className="panel-heading">
                 <div><p className="app-kicker">Base de datos</p><h3>Empleados registrados</h3></div>
-                <div className="employee-actions"><button className="secondary-action" onClick={() => importInputRef.current?.click()}>Importar CSV/XLSX</button><input ref={importInputRef} hidden type="file" accept=".csv,.xlsx,.xls" onChange={importEmployees} /><span className="table-count">{visibleEmployees.length}</span></div>
+                <div className="employee-actions"><button className="secondary-action" onClick={() => importInputRef.current?.click()} disabled={importing}>Importar CSV</button><input ref={importInputRef} hidden type="file" accept=".csv,text/csv" onChange={importEmployees} /><span className="table-count">{visibleEmployees.length}</span></div>
               </div>
+              {importError && <p role="alert">{importError}</p>}
+              {importResult && <div role="status">
+                <p>Creados: {importResult.created} · Omitidos: {importResult.omitted} · Filas con error: {importResult.errors.length}</p>
+                {[...importResult.errors, ...importResult.omittedRows].length > 0 && <details>
+                  <summary>Ver filas</summary>
+                  <ul>{[...importResult.errors.map(({row,error}) => ({row, note: error})),
+                    ...importResult.omittedRows.map(({row,reason}) => ({row, note: reason}))].map(({row,note}, i) =>
+                    <li key={`${row}-${i}`}>Fila {row}: {note}</li>)}</ul>
+                </details>}
+              </div>}
               <div className="employee-filters"><input placeholder="Buscar nombre o legajo" value={employeeSearch} onChange={(event) => setEmployeeSearch(event.target.value)} /><select value={employeeStatus} onChange={(event) => setEmployeeStatus(event.target.value)}><option value="all">Todos</option><option value="active">Activos</option><option value="inactive">Inactivos</option></select><select value={employeeSort} onChange={(event) => setEmployeeSort(event.target.value)}><option value="name">Ordenar por nombre</option><option value="code">Ordenar por legajo</option><option value="created">Más recientes</option></select></div>
               <div className="employee-table-wrap">
                 <table className="employee-table">

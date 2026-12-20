@@ -37,9 +37,11 @@ test('backend remains live without optional production credentials', async () =>
 });
 
 test('admin login is safely disabled when credentials are missing', async () => {
+  const csrf = await fetch(`${baseUrl}/csrf-token`);
+  const { csrfToken } = await csrf.json();
   const response = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', origin: 'http://localhost:5173', 'x-csrf-token': csrfToken, cookie: csrf.headers.get('set-cookie').split(';')[0] },
     body: JSON.stringify({ username: 'admin', password: 'anything' })
   });
   assert.equal(response.status, 503);

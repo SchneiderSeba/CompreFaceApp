@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import axios from 'axios';
+import { api, isApiError } from './api';
 import './App.css';
 import { AdminDashboard } from './components/AdminDashboard';
 import { WebCaptureV2 } from './components/WebCaptureV2';
@@ -7,18 +7,11 @@ import { Welcome } from './components/Welcome';
 import ParticlesBackground from './components/ParticlesBackground';
 import type { AuthUser, RecognitionResponse } from './types';
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://comprefaceapp-production-a8a0.up.railway.app';
-
 function App() {
   const [route, setRoute] = useState(window.location.pathname);
-  const [welcomeRecognition, setWelcomeRecognition] = useState<RecognitionResponse | null>(() => {
-    try {
-      const stored = sessionStorage.getItem('lastCheckIn');
-      return stored ? JSON.parse(stored) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [welcomeRecognition, setWelcomeRecognition] = useState<RecognitionResponse | null>(null);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [username, setUsername] = useState('');
@@ -27,6 +20,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false);
 
   const navigate = useCallback((path: string) => {
+    setWelcomeRecognition(null);
     window.history.pushState({}, '', path);
     setRoute(path);
   }, []);
@@ -37,7 +31,9 @@ function App() {
   }, [navigate]);
 
   useEffect(() => {
-    axios.get<{ user: AuthUser }>(`${API_URL}/api/auth/me`, { withCredentials: true })
+    // Previous builds persisted a complete employee record; remove it without reading it.
+    try { sessionStorage.removeItem('lastCheckIn'); } catch { /* Storage may be disabled. */ }
+    api.get<{ user: AuthUser }>(`/api/auth/me`, { withCredentials: true })
       .then((response) => setUser(response.data.user))
       .catch(() => setUser(null))
       .finally(() => setCheckingSession(false));
@@ -48,15 +44,15 @@ function App() {
     setAuthLoading(true);
     setAuthError(null);
     try {
-      const response = await axios.post<{ user: AuthUser }>(`${API_URL}/api/auth/login`, {
+      const response = await api.post<{ user: AuthUser }>(`/api/auth/login`, {
         username,
         password
       }, { withCredentials: true });
       setUser(response.data.user);
       setPassword('');
     } catch (unknownError) {
-      const message = axios.isAxiosError(unknownError)
-        ? unknownError.response?.data?.error || unknownError.message
+      const message = isApiError(unknownError)
+        ? unknownError.response?.status === 429 ? 'Demasiados intentos. Espera antes de volver a probar.' : 'No se pudo iniciar sesión. Revisa las credenciales.'
         : 'No se pudo iniciar sesión';
       setAuthError(message);
     } finally {
@@ -65,33 +61,43 @@ function App() {
   };
 
   const logout = async () => {
+    setLoggingOut(true);
+    setLogoutError(null);
+    setWelcomeRecognition(null);
     try {
-      await axios.post(`${API_URL}/api/auth/logout`, {}, { withCredentials: true });
-    } finally {
+      await api.post('/api/auth/logout', {});
       setUser(null);
       navigate('/');
+    } catch {
+      setLogoutError('No se pudo confirmar el cierre de sesión. Reintenta antes de dejar este dispositivo.');
+    } finally {
+      setLoggingOut(false);
     }
   };
 
   const isAdmin = user?.role === 'admin';
 
   useEffect(() => {
-    const onPopState = () => setRoute(window.location.pathname);
+    const onPopState = () => {
+      setWelcomeRecognition(null);
+      setRoute(window.location.pathname);
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const showWelcome = useCallback((recognition: RecognitionResponse) => {
-    sessionStorage.setItem('lastCheckIn', JSON.stringify(recognition));
+    // No browser storage or history entry contains an employee record.
+    window.history.replaceState({}, '', '/welcome');
+    setRoute('/welcome');
     setWelcomeRecognition(recognition);
-    navigate('/welcome');
-  }, [navigate]);
+  }, []);
 
   const returnToCheckIn = useCallback(() => {
-    sessionStorage.removeItem('lastCheckIn');
     setWelcomeRecognition(null);
-    navigate('/');
-  }, [navigate]);
+    window.history.replaceState({}, '', '/');
+    setRoute('/');
+  }, []);
 
   const particles = (
     <ParticlesBackground
@@ -106,7 +112,7 @@ function App() {
     />
   );
 
-  if (route === '/welcome' && welcomeRecognition?.matchedEmployee && welcomeRecognition.checkIn) {
+  if (route === '/welcome' && welcomeRecognition) {
     return (
       <>
         {particles}
@@ -121,7 +127,7 @@ function App() {
     }
 
     if (isAdmin) {
-      const section = route === '/admin/employees' ? 'employees' : 'charts';
+      const section = route === '/admin/employees' ? 'employees' : route === '/admin/terminals' ? 'kiosks' : 'charts';
       return (
         <>
           {particles}
@@ -130,6 +136,8 @@ function App() {
             section={section}
             onNavigate={navigate}
             onLogout={() => void logout()}
+            logoutError={logoutError}
+            loggingOut={loggingOut}
             onUnauthorized={clearSession}
           />
         </>
@@ -182,7 +190,7 @@ function App() {
                   {user.displayName}
                 </span>
                 <button type="button" className="secondary-action" onClick={() => navigate('/admin/charts')}>Dashboard</button>
-                <button type="button" className="secondary-action" onClick={() => void logout()}>Cerrar sesión</button>
+                <button type="button" className="secondary-action" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? 'Cerrando…' : 'Cerrar sesión'}</button>
               </div>
             ) : (
               <button type="button" className="secondary-action" onClick={() => navigate('/admin')}>
@@ -192,7 +200,8 @@ function App() {
           )}
         </header>
 
-        <WebCaptureV2 canManagePeople={isAdmin} onUnauthorized={clearSession} onRecognized={showWelcome} />
+        {logoutError && <p role="alert" className="login-error">{logoutError}</p>}
+        {!loggingOut && <WebCaptureV2 canManagePeople={isAdmin} onUnauthorized={clearSession} onRecognized={showWelcome} />}
       </div>
     </>
   );

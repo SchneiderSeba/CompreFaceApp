@@ -27,8 +27,8 @@ export function parseSubjectInput(value) {
 }
 
 export function parsePositiveId(value, field = 'El identificador') {
-  const id = Number.parseInt(value, 10);
-  if (!Number.isInteger(id) || id <= 0) throw new AppError(ERROR_CODES.INVALID_INPUT, `${field} no es válido`, 400);
+  const id = /^[1-9]\d*$/.test(String(value ?? '')) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(id) || id <= 0) throw new AppError(ERROR_CODES.INVALID_INPUT, `${field} no es válido`, 400);
   return id;
 }
 

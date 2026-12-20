@@ -1,6 +1,11 @@
 import 'dotenv/config';
+import { createKioskStore } from './src/kiosk-store.js';
+import {
+  adminCredentialsConfigured, hashSessionToken, sessionToken, sessionView,
+  SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, validSessionToken
+} from './src/session-time-policy.js';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +39,7 @@ function hashPassword(password) {
 export function verifyPassword(password, storedHash) {
   if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
   const [saltHex, hashHex] = storedHash.split(':');
-  if (!saltHex || !hashHex) return false;
+  if (!/^[0-9a-f]{32}$/.test(saltHex || '') || !/^[0-9a-f]{128}$/.test(hashHex || '') || storedHash.split(':').length !== 2) return false;
   const expected = Buffer.from(hashHex, 'hex');
   const actual = scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
   return expected.length === actual.length && timingSafeEqual(expected, actual);
@@ -171,6 +176,25 @@ async function applySchemaMigrations() {
       await client.query('ALTER TABLE empleados ADD COLUMN IF NOT EXISTS deactivated_at TIMESTAMPTZ');
       await client.query('CREATE TABLE IF NOT EXISTS audit_log (id BIGSERIAL PRIMARY KEY, actor_user_id BIGINT REFERENCES users(id), action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id BIGINT, details JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)');
       await client.query('CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at)');
+    }],
+    ['schema_v6_admin_session_deadlines', async (client) => {
+      await client.query('ALTER TABLE sessions ADD COLUMN IF NOT EXISTS absolute_expires_at BIGINT');
+      await client.query('ALTER TABLE sessions ADD COLUMN IF NOT EXISTS session_id TEXT');
+      await client.query('DELETE FROM sessions WHERE absolute_expires_at IS NULL OR session_id IS NULL');
+      await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_session_id ON sessions(session_id)');
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS retired_admin_tokens (
+          token_hash TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE
+        )
+      `);
+      await client.query('CREATE INDEX IF NOT EXISTS idx_retired_admin_tokens_session ON retired_admin_tokens(session_id)');
+    }],
+    ['schema_v5_attendance_identity', async (client) => {
+      await client.query('ALTER TABLE check_ins ADD COLUMN IF NOT EXISTS method TEXT');
+      await client.query('ALTER TABLE check_ins ADD COLUMN IF NOT EXISTS manual_reason TEXT');
+      await client.query('ALTER TABLE check_ins ADD COLUMN IF NOT EXISTS event_ref TEXT');
+      await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_check_ins_event_ref ON check_ins(event_ref) WHERE event_ref IS NOT NULL');
     }]
   ];
   for (const [migrationKey, apply] of migrations) {
@@ -286,30 +310,42 @@ async function seedAdmin() {
   const displayName = process.env.ADMIN_DISPLAY_NAME?.trim() || 'Administrador';
 
   if (!username || !password) {
+    await database.query('DELETE FROM sessions');
     adminConfiguration.issue = 'missing_credentials';
     console.warn('⚠️ Administración deshabilitada: configura ADMIN_USERNAME y ADMIN_PASSWORD.');
     return;
   }
   if (password.length < 12) {
+    await database.query('DELETE FROM sessions');
     adminConfiguration.issue = 'weak_password';
     console.warn('⚠️ Administración deshabilitada: ADMIN_PASSWORD debe tener al menos 12 caracteres.');
     return;
   }
 
-  const existing = await database.query("SELECT * FROM users WHERE role = 'admin' ORDER BY id LIMIT 1");
-  const admin = existing.rows[0];
-  if (admin) {
-    const passwordChanged = !verifyPassword(password, admin.password_hash);
-    await database.query(
-      'UPDATE users SET username = $1, display_name = $2, password_hash = $3 WHERE id = $4',
-      [username, displayName, passwordChanged ? hashPassword(password) : admin.password_hash, admin.id]
-    );
-    if (passwordChanged) await database.query('DELETE FROM sessions WHERE user_id = $1', [admin.id]);
-  } else {
-    await database.query(`
-      INSERT INTO users (username, password_hash, display_name, role)
-      VALUES ($1, $2, $3, 'admin')
-    `, [username, hashPassword(password), displayName]);
+  const client = await database.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query("SELECT * FROM users WHERE role = 'admin' ORDER BY id LIMIT 1 FOR UPDATE");
+    const admin = existing.rows[0];
+    if (admin) {
+      const passwordChanged = !verifyPassword(password, admin.password_hash);
+      await client.query(
+        'UPDATE users SET username = $1, display_name = $2, password_hash = $3 WHERE id = $4',
+        [username, displayName, passwordChanged ? hashPassword(password) : admin.password_hash, admin.id]
+      );
+      if (passwordChanged || admin.username !== username) await client.query('DELETE FROM sessions WHERE user_id = $1', [admin.id]);
+    } else {
+      await client.query(`
+        INSERT INTO users (username, password_hash, display_name, role)
+        VALUES ($1, $2, $3, 'admin')
+      `, [username, hashPassword(password), displayName]);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
   adminConfiguration.configured = true;
   adminConfiguration.issue = null;
@@ -328,42 +364,62 @@ export async function findAdminByUsername(username) {
   return result.rows[0] || null;
 }
 
-function hashToken(token) {
-  return createHash('sha256').update(token).digest('hex');
+export async function createSession(userId) {
+  if (!adminConfiguration.configured || !adminCredentialsConfigured()) return null;
+  const now = Date.now();
+  const token = sessionToken();
+  const absoluteDeadline = now + SESSION_ABSOLUTE_MS;
+  const idleDeadline = now + SESSION_IDLE_MS;
+  await database.query('DELETE FROM sessions WHERE expires_at <= $1', [now]);
+  const inserted = await database.query(`
+    INSERT INTO sessions (token_hash, user_id, expires_at, absolute_expires_at, session_id)
+    SELECT $1, id, $2, $3, $4 FROM users WHERE id = $5 AND role = 'admin'
+  `, [hashSessionToken(token), idleDeadline, absoluteDeadline, sessionToken(), userId]);
+  return inserted.rowCount ? sessionView(token, absoluteDeadline, idleDeadline, now) : null;
 }
 
-export async function createSession(userId) {
+async function advanceSession(token, rotate) {
+  if (!adminConfiguration.configured || !adminCredentialsConfigured() || !validSessionToken(token)) return null;
   const now = Date.now();
-  const token = randomBytes(32).toString('base64url');
-  const expiresAtMs = now + 8 * 60 * 60 * 1000;
-  await database.query('DELETE FROM sessions WHERE expires_at <= $1', [now]);
-  await database.query(
-    'INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)',
-    [hashToken(token), userId, expiresAtMs]
-  );
-  return { token, expiresAt: new Date(expiresAtMs).toISOString() };
+  const replacement = rotate ? sessionToken() : token;
+  // A single statement locks the session, checks policy, and replaces the token.
+  // Concurrent attempts with the previous token cannot both refresh it.
+  const result = await database.query(`
+    WITH authorized AS (
+      UPDATE sessions
+      SET token_hash = $1, expires_at = LEAST(sessions.absolute_expires_at, GREATEST(sessions.expires_at, $2))
+      FROM users
+      WHERE sessions.token_hash = $3 AND sessions.expires_at > $4 AND sessions.absolute_expires_at > $4
+        AND sessions.user_id = users.id AND users.role = 'admin'
+      RETURNING users.*, sessions.expires_at, sessions.absolute_expires_at, sessions.session_id
+    ), retired AS (
+      INSERT INTO retired_admin_tokens (token_hash, session_id)
+      SELECT $3, session_id FROM authorized WHERE $5::boolean
+    )
+    SELECT * FROM authorized
+  `, [hashSessionToken(replacement), now + SESSION_IDLE_MS, hashSessionToken(token), now, rotate]);
+  const row = result.rows[0];
+  if (!row) return null;
+  const user = publicUser(row);
+  return rotate ? { ...sessionView(replacement, row.absolute_expires_at, row.expires_at, now), user } : user;
 }
 
 export async function getUserBySession(token) {
-  if (!token) return null;
-  const result = await database.query(`
-    SELECT users.* FROM sessions
-    JOIN users ON users.id = sessions.user_id
-    WHERE sessions.token_hash = $1 AND sessions.expires_at > $2 LIMIT 1
-  `, [hashToken(token), Date.now()]);
-  return publicUser(result.rows[0]);
+  return advanceSession(token, false);
 }
 
 export async function refreshSession(token) {
-  const user = await getUserBySession(token);
-  if (!user) return null;
-  const expiresAtMs = Date.now() + 8 * 60 * 60 * 1000;
-  await database.query('UPDATE sessions SET expires_at = $1 WHERE token_hash = $2', [expiresAtMs, hashToken(token)]);
-  return { ...user, expiresAt: new Date(expiresAtMs).toISOString() };
+  return advanceSession(token, true);
 }
 
 export async function deleteSession(token) {
-  if (token) await database.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(token)]);
+  if (!validSessionToken(token)) return;
+  await database.query(`
+    DELETE FROM sessions WHERE session_id IN (
+      SELECT session_id FROM sessions WHERE token_hash = $1
+      UNION SELECT session_id FROM retired_admin_tokens WHERE token_hash = $1
+    )
+  `, [hashSessionToken(token)]);
 }
 
 export async function createEmployee({ displayName, employeeCode, comprefaceSubject, comprefaceImageId }) {
@@ -421,7 +477,7 @@ export async function getEmployeeBySubject(subject) {
 export async function reassignEmployeeSubject({ employeeId, comprefaceSubject, comprefaceImageId = null }) {
   const result = await database.query(`
     UPDATE empleados
-    SET compreface_subject = $1, compreface_image_id = COALESCE($2, compreface_image_id), updated_at = CURRENT_TIMESTAMP
+    SET compreface_subject = $1, compreface_image_id = $2, updated_at = CURRENT_TIMESTAMP
     WHERE id = $3 RETURNING id
   `, [comprefaceSubject, comprefaceImageId, employeeId]);
   return result.rowCount ? getEmployeeById(employeeId) : null;
@@ -480,6 +536,86 @@ export async function listAuditLog({ entityId, page = 1, pageSize = 50 } = {}) {
   const offset = (Math.max(1, Number.parseInt(page, 10) || 1) - 1) * safeSize;
   const result = await database.query(`SELECT id, action, entity_type, entity_id, details, created_at FROM audit_log ${where} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, safeSize, offset]);
   return result.rows.map((row) => ({ id: Number(row.id), action: row.action, entityType: row.entity_type, entityId: row.entity_id ? Number(row.entity_id) : null, details: row.details, createdAt: serializedDate(row.created_at) }));
+}
+
+// Return only the minimum fields needed to verify the current provider link.
+export async function findAttendanceCandidate(subject) {
+  const { rows } = await database.query(`
+    SELECT id, compreface_image_id FROM empleados
+    WHERE compreface_subject = $1 AND activo IS TRUE AND NULLIF(compreface_image_id,'') IS NOT NULL
+  `, [subject]);
+  return rows[0] ? { employeeId: rows[0].id, imageId: rows[0].compreface_image_id } : null;
+}
+
+function attendanceRow(row, employee) {
+  if (!row || String(row.empleado_id) !== String(employee.id)) return null;
+  return { eventRef: row.event_ref, displayName: employee.nombre_completo, checkedInAt: serializedDate(row.checked_in_at) };
+}
+
+async function attendanceTransaction(work) {
+  const client = await database.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout TO '3000ms'");
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function recordVerifiedCheckIn({ employeeId, subject, imageId, similarity, detectionProbability,
+  idempotencyKey, kioskId, sessionDigest, signal }) {
+  return attendanceTransaction(async (client) => {
+    // All attendance paths lock the employee; deactivation/replacement UPDATEs take the same row lock.
+    const { rows: employees } = await client.query(`
+      SELECT id, nombre_completo FROM empleados WHERE id = $1 AND activo IS TRUE
+        AND compreface_subject = $2 AND compreface_image_id = $3 FOR UPDATE
+    `, [employeeId, subject, imageId]);
+    if (!employees[0]) return null;
+
+    // Enforced after any employee lock wait. Keeps the same authority until the event commits.
+    const { rowCount: terminal } = await client.query(`
+      SELECT id FROM kiosk_terminals WHERE id = $1 AND revoked_at IS NULL
+        AND session_digest = $2 AND session_expires_at::timestamptz > clock_timestamp() FOR UPDATE
+    `, [kioskId, sessionDigest]);
+    if (!terminal || signal?.aborted) return null;
+    const { rows: inserted } = await client.query(`
+      INSERT INTO check_ins (empleado_id, similarity, detection_probability, idempotency_key, method, event_ref)
+      VALUES ($1, $2, $3, $4, 'face', $5)
+      ON CONFLICT DO NOTHING
+      RETURNING id, empleado_id, checked_in_at, event_ref
+    `, [employeeId, similarity, detectionProbability, idempotencyKey, randomUUID()]);
+    if (inserted[0]) return attendanceRow(inserted[0], employees[0]);
+    const { rows: existing } = await client.query(`
+      SELECT id, empleado_id, checked_in_at, event_ref FROM check_ins WHERE idempotency_key = $1 AND method = 'face'
+    `, [idempotencyKey]);
+    return attendanceRow(existing[0], employees[0]);
+  });
+}
+
+export async function createManualCheckIn({ employeeId, reason, actorUserId }) {
+  const explanation = typeof reason === 'string' ? reason.trim() : '';
+  if (!explanation || explanation.length > 240 || !Number.isSafeInteger(actorUserId) || actorUserId < 1) {
+    throw Object.assign(new Error('invalid_manual_attendance'), { statusCode: 400 });
+  }
+  return attendanceTransaction(async (client) => {
+    const { rowCount } = await client.query('SELECT id FROM empleados WHERE id = $1 AND activo IS TRUE FOR UPDATE', [employeeId]);
+    if (!rowCount) return null;
+    const { rows: [row] } = await client.query(`
+      INSERT INTO check_ins (empleado_id, method, manual_reason) VALUES ($1, 'manual', $2)
+      RETURNING id, empleado_id, checked_in_at
+    `, [employeeId, explanation]);
+    await client.query(`
+      INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
+      VALUES ($1, 'employee.manual_check_in', 'employee', $2, $3)
+    `, [actorUserId, employeeId, JSON.stringify({ eventId: row.id })]);
+    return { id: row.id, employeeId: Number(row.empleado_id), checkedInAt: serializedDate(row.checked_in_at) };
+  });
 }
 
 export async function createCheckIn({ employeeId, similarity, detectionProbability, idempotencyKey }) {
@@ -585,7 +721,7 @@ export async function listCheckIns({ from, to, employeeId, page = 1, pageSize = 
   const count = await database.query(`SELECT COUNT(*)::int AS total FROM check_ins ${where}`, window.params);
   const offset = (safePage - 1) * safeSize;
   const data = await database.query(`
-    SELECT check_ins.id, check_ins.checked_in_at, check_ins.similarity, check_ins.detection_probability,
+    SELECT check_ins.id, check_ins.checked_in_at, check_ins.similarity, check_ins.detection_probability, check_ins.method,
       empleados.id AS employee_id, empleados.nombre_completo AS display_name, empleados.legajo AS employee_code
     FROM check_ins JOIN empleados ON empleados.id = check_ins.empleado_id
     ${where} ORDER BY check_ins.checked_in_at DESC, check_ins.id DESC
@@ -593,7 +729,7 @@ export async function listCheckIns({ from, to, employeeId, page = 1, pageSize = 
   `, [...window.params, safeSize, offset]);
   return {
     page: safePage, pageSize: safeSize, total: count.rows[0].total,
-    items: data.rows.map((row) => ({ id: Number(row.id), checkedInAt: serializedDate(row.checked_in_at), similarity: row.similarity, detectionProbability: row.detection_probability, employeeId: Number(row.employee_id), displayName: row.display_name, employeeCode: row.employee_code }))
+    items: data.rows.map((row) => ({ id: Number(row.id), checkedInAt: serializedDate(row.checked_in_at), similarity: row.similarity, detectionProbability: row.detection_probability, method: row.method || null, employeeId: Number(row.employee_id), displayName: row.display_name, employeeCode: row.employee_code }))
   };
 }
 
@@ -625,3 +761,5 @@ export async function checkDatabaseConnection() {
 export async function closeDatabase() {
   await database.end();
 }
+
+export const kioskStore = await createKioskStore(database, true);
