@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-export const API_URL = import.meta.env.VITE_API_URL || '';
+export const API_URL = import.meta.env.VITE_API_SAME_ORIGIN === 'true' ? '' : (import.meta.env.VITE_API_URL || '');
 export const api = axios.create({ baseURL: API_URL, withCredentials: true, timeout: 20_000 });
 export const isApiError = axios.isAxiosError;
 let csrfRequest: Promise<string> | null = null;

@@ -1,7 +1,23 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// https://vite.dev/config/
+const loopback = 'http://localhost:3000'
+const sameOrigin = process.env.VITE_API_SAME_ORIGIN === 'true'
+const target = process.env.API_PROXY_TARGET || loopback
+if (sameOrigin) {
+  const upstream = new URL(target)
+  if (!process.env.API_PROXY_TARGET || !['http:', 'https:'].includes(upstream.protocol) ||
+      upstream.origin !== target || upstream.username || upstream.password) {
+    throw new Error('API_PROXY_TARGET debe indicar el origen exacto del backend')
+  }
+}
+const hosts = (process.env.FRONTEND_ALLOWED_HOSTS || '').split(',').map(host => host.trim()).filter(Boolean)
+const paths = ['/api', '/csrf-token', '/kiosk', '/admin/kiosks', '/admin/checkins', '/recognize-face', '/recognize', '/capture']
+const proxy = (upstream: string) => Object.fromEntries(paths.map(prefix => [
+  `^${prefix}(?:/|\\?|$)`,
+  { target: upstream, changeOrigin: true, timeout: 25_000, proxyTimeout: 25_000 }
+]))
+
 export default defineConfig({
   plugins: [
     react({
@@ -10,13 +26,6 @@ export default defineConfig({
       },
     }),
   ],
-  server: {
-    allowedHosts: true
-  },
-  preview: {
-    proxy: Object.fromEntries(
-      ['/api', '/csrf-token', '/kiosk', '/admin/kiosks', '/admin/checkins', '/recognize-face', '/capture']
-        .map(prefix => [prefix, 'http://localhost:3000'])
-    ),
-  },
+  server: { proxy: proxy(loopback) },
+  preview: { allowedHosts: hosts, proxy: proxy(target) },
 })

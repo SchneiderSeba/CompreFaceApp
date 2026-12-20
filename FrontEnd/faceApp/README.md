@@ -80,3 +80,15 @@ export default defineConfig([
 La cámara solo se habilita con una terminal vinculada. El código se genera en Administración → Terminales y no se guarda en el cliente. La sesión de kiosco usa su propia cookie HttpOnly; no da acceso al panel.
 
 La bienvenida contiene únicamente la confirmación mínima en memoria y vence a los siete segundos. Volver, recargar, iniciar otra captura o cerrar sesión no permite recuperar la bienvenida anterior. La interfaz nunca recibe puntuaciones ni la ficha del empleado desde el kiosco. Un supervisor puede realizar una marcación manual sin foto desde el panel.
+
+### Railway con un mismo origen para panel, terminal y API
+
+En producción, configurar `VITE_API_SAME_ORIGIN=true` y `API_PROXY_TARGET` en el servicio
+frontend, con el origen interno del backend y su puerto. Definir los dominios públicos
+exactos en `FRONTEND_ALLOWED_HOSTS` (lista separada por comas) y en `CLIENT_ORIGIN` del
+backend (orígenes HTTPS completos). El frontend solicita rutas relativas y el proxy
+solo reenvía rutas de API conocidas, sin redirigir al navegador a otro dominio. Esto
+permite usar las cookies first-party `Secure`, `HttpOnly` y `SameSite=Lax` sin habilitar
+cookies de terceros. Las rutas de navegación del panel permanecen en la SPA. No
+habilitar `TRUST_PROXY_HOPS` sin verificar primero la cadena de proxies; las cuotas
+por IP pueden compartirse detrás del proxy en el piloto, además de la cuota por terminal.
