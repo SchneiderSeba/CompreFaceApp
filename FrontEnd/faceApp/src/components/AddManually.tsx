@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, fileAsDataURL, isApiError } from '../api';
+import {api,apiErrorMessage,isApiError} from '../api';
+import {readLocalFile} from '../localFiles';
 import './AddManually.css';
 import type { CaptureResponse, Employee } from '../types';
 
@@ -22,15 +23,11 @@ export const AddManually: React.FC<AddManuallyProps> = ({
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
   const attempt = useRef<string | null>(null);
+  const reading=useRef(0);
+  const [readingFile,setReadingFile]=useState(false);
   const [loading, setLoading] = useState(false);
 
-  const handleApiError = useCallback((unknownError: unknown) => {
-    if (isApiError(unknownError)) {
-      if (unknownError.response?.status === 401) onUnauthorized();
-      if (unknownError.response?.status === 429) return 'Demasiadas solicitudes. Reintenta más tarde.';
-    }
-    return 'No se pudo completar la operación.';
-  }, [onUnauthorized]);
+  const handleApiError=useCallback((error:unknown)=>apiErrorMessage(error,onUnauthorized),[onUnauthorized]);
 
   const loadEmployees = useCallback(async () => {
     try {
@@ -52,20 +49,20 @@ export const AddManually: React.FC<AddManuallyProps> = ({
     setResult(null);
     setError(null);
     setImage('');
+    const seq=++reading.current;
+    setReadingFile(Boolean(file));
     if (!file) return;
-    if (!['image/jpeg', 'image/png'].includes(file.type)) return setError('Selecciona un archivo de imagen');
-    if (file.size > 2 * 1024 * 1024) return setError('La imagen no puede superar los 2 MiB');
-
     try {
-      setImage(await fileAsDataURL(file));
-    } catch (unknownError) {
-      setError(handleApiError(unknownError));
-    }
+      const encoded=await readLocalFile(file,'image');
+      if (reading.current===seq) setImage(encoded);
+    } catch (error) {
+      if (reading.current===seq) setError(error instanceof Error ? error.message : 'No se pudo leer la imagen.');
+    } finally { if (reading.current===seq) setReadingFile(false); }
   };
 
   const submitEmployee = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy.current) return;
+    if (busy.current || readingFile || !image) return;
     busy.current = true;
     attempt.current ??= crypto.randomUUID();
     setLoading(true);
@@ -116,7 +113,7 @@ export const AddManually: React.FC<AddManuallyProps> = ({
               value={employeeCode}
               disabled={loading} onChange={(event) => { attempt.current = null; setEmployeeCode(event.target.value.toUpperCase()); }}
               placeholder="EMP-001"
-              pattern="[A-Za-z0-9_-]{2,32}"
+              pattern={"[A-Za-z0-9_\\-]{2,32}"}
               required
             />
           </label>
@@ -139,7 +136,7 @@ export const AddManually: React.FC<AddManuallyProps> = ({
             </p>
           )}
 
-          <button className="primary-action" disabled={loading || !name.trim() || !employeeCode.trim() || !image}>
+          <button className="primary-action" disabled={loading || readingFile || !name.trim() || !employeeCode.trim() || !image}>
             {loading ? 'Guardando…' : 'Agregar empleado'}
           </button>
         </form>

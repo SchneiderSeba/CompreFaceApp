@@ -300,7 +300,7 @@ test('capture validates required fields for admins', async () => {
     body: JSON.stringify({ name: 'Test' })
   });
   assert.equal(response.status, 400);
-  assert.deepEqual(await response.json(), { error: 'No image provided' });
+  assert.equal((await response.json()).code,'INVALID_INPUT');
 });
 
 test('authenticates a terminal before parsing capture data', async () => {
@@ -345,6 +345,7 @@ test('pairing is single-use, capture decisions are private, and revocation block
   const accepted = await capture(fixture, captureKey);
   assert.equal(accepted.status, 200);
   assert.equal(accepted.headers.get('cache-control'), 'no-store');
+  assert.match(accepted.headers.get('server-timing'),/^image;dur=[\d.]+, recognition;dur=[\d.]+, lookup;dur=[\d.]+, link;dur=[\d.]+, persist;dur=[\d.]+$/);
   const decision = await accepted.json();
   assert.deepEqual(Object.keys(decision).sort(), ['eventRef', 'firstName', 'occurredAt', 'status']);
   assert.equal(decision.firstName, 'Prueba');
@@ -651,4 +652,33 @@ test('keeps an erroneous mark, excludes it after its correction cutoff and attri
   assert.equal(adjustments[0].details.eventId,mark.id);
   assert.equal(adjustments[0].details.reason,'Duplicada en el turno');
   assert.ok(adjustments[0].details.checkedInAt);
+});
+
+test('validates full employee IDs, page filters and normalized edit inputs', async () => {
+  const store=await import('../database-provider.js');
+  const member=await store.createEmployee({employeeCode:'INPUT-VALIDATION',displayName:'Employee Inputs'});
+  const request = (route,body) => fetch(baseUrl+route,{method:'PATCH',headers:write(adminCookie),body:JSON.stringify(body)});
+  const edit={displayName:'  Normalizado  ',employeeCode:'  input-lower  '};
+  for (const suffix of ['1.5','1bad','01',member.id+'x']) {
+    const response=await request('/api/employees/'+suffix,edit);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'INVALID_INPUT');
+  }
+  assert.equal((await request('/api/employees/'+member.id,{displayName:'',employeeCode:'XX'})).status,400);
+  const updated=await (await request('/api/employees/'+member.id,edit)).json();
+  assert.equal(updated.employee.displayName,'Normalizado');
+  assert.equal(updated.employee.employeeCode,'INPUT-LOWER');
+  assert.equal((await fetch(baseUrl+'/api/employees/'+member.id)).status,401);
+  const auth={headers:{cookie:adminCookie}};
+  const found=await (await fetch(baseUrl+'/api/employees/'+member.id,auth)).json();
+  assert.equal(found.employee.employeeCode,'INPUT-LOWER');
+  for(const query of ['page=1bad','active=any','page=0','pageSize=101','sort=invalid','search=1&search=2']) {
+    assert.equal((await fetch(baseUrl+'/api/employees?'+query,auth)).status,400);
+  }
+  const page=await (await fetch(baseUrl+'/api/employees?search=INPUT-LOWER&sort=created&page=1&pageSize=1',auth)).json();
+  assert.equal(page.total,1);
+  assert.equal(page.employees[0].id,member.id);
+  const diagnostic=await (await fetch(baseUrl+'/api/admin/face-diagnostics?page=1&pageSize=1',auth)).json();
+  assert.equal(diagnostic.diagnostics.length,1);
+  assert.ok(diagnostic.total>=1);
 });

@@ -177,6 +177,16 @@ paths:
       responses:
         '201': { description: Empleado creado }
         '409': { description: Empleado duplicado }
+  /api/employees/{id}:
+    get:
+      summary: Consultar una ficha sin cargar todo el directorio
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200': { description: Ficha del empleado }
+        '400': { description: Identificador inválido }
+        '404': { description: Ficha no encontrada }
   /api/admin/reports:
     get:
       summary: Resumen, gráfico diario y detalle de asistencia en la misma instantánea

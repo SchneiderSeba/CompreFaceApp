@@ -715,3 +715,29 @@ que traslade también la auditoría; no se importa automáticamente para no reac
 La migración SQLite local reconstruye las dos tablas dentro de una transacción con chequeo de
 claves foráneas. Al desplegar sobre tablas grandes, revisar el tiempo de bloqueo de la validación
 de la FK y la creación de índices; evitar mezclar escritores de versiones distintas.
+
+## Código y rendimiento (punto 5)
+
+- **Reconocimiento:** `faceRecognice.js` traduce al formato que consume la regla pura
+  `src/attendance-rule.js`; `attendanceDecision.js` verifica y registra el mejor candidato
+  mediante puertos de persistencia. Los umbrales, el rechazo por ambigüedad, la verificación
+  del vínculo y la deduplicación se mantienen. En respuestas de una terminal autenticada,
+  `Server-Timing` muestra milisegundos de imagen, reconocimiento, consulta del vínculo
+  local, verificación remota y persistencia. No incluye datos de empleados.
+- **Validación y sesiones:** alta, edición y diagnóstico reciben datos ya normalizados.
+  Los IDs de ruta son enteros positivos completos. El login deriva la contraseña con
+  scrypt asíncrono, compatible con los hashes existentes; antes de emitir la sesión vuelve
+  a comprobar que la credencial validada siga vigente.
+- **Bases:** `NODE_ENV=production` exige `DATABASE_URL`; no se abre SQLite en silencio.
+  SQLite sigue disponible para demos y tests. Los módulos de migración se encuentran en
+  `src/postgres-migrations.js` y `src/sqlite-migrations.js`. Ejecutar `npm ci`, `npm run check`
+  y `npm test`. Para probar PostgreSQL usar bases **de prueba** separadas con
+  `CF_TEST_API_DATABASE_URL`, `ATTENDANCE_TEST_DATABASE_URL` y `CF_TEST_MIGRATION_DATABASE_URL`;
+  la última debe iniciar vacía.
+- **Importación CSV:** mantiene límites de tamaño y cantidad de filas. Aplica una importación
+  a la vez por proceso, en orden, cediendo el bucle cada 25 escrituras; reporta el resultado por fila.
+  El documento no se conserva. No usar CSV reales como carga de prueba.
+- **Medición en tablet:** medir mediana y p95 con la carga esperada, separando cámara/captura,
+  envío, tiempos de servidor y render de la bienvenida. Comparar con
+  `VITE_UI_PARTICLES=false` en la tablet más lenta; no reducir dimensiones de la captura sin probar
+  la calidad. Registrar solo tiempos agregados, sin imágenes ni nombres.

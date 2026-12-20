@@ -169,6 +169,19 @@ archivo. La fecha de creación de una ficha no equivale al alta laboral.
 - **Panel.** Cada cambio de filtro o página dispara [cuatro solicitudes](FrontEnd/faceApp/src/components/AdminDashboard.tsx#L66), incluidas plantilla y diagnóstico completos. El servidor recalcula [estadísticas globales](database-postgres.js#L508). La vista de empleados filtra y ordena localmente pese a existir paginación en la API. Pedir solo los datos de la vista activa, paginar empleados, cancelar respuestas obsoletas y aislar errores por sección. Comprobar que pasar de página solo recarga el historial.
 - **Servidor y tablets.** La importación analiza todo el libro de forma síncrona y escribe fila por fila. El login también usa derivación de contraseña síncrona. Acotar lotes, medir la demora de otras peticiones durante una importación y usar trabajo asíncrono si afecta al check-in. Comparar consumo y fluidez con [partículas WebGL](FrontEnd/faceApp/src/components/ParticlesBackground.tsx#L208) activas y desactivadas en la tablet más lenta.
 
+
+**Implementación del punto 5.** Regla de reconocimiento pura separada del adaptador, validación
+centralizada, PostgreSQL obligatorio en producción, migraciones separadas y derivación asíncrona
+de contraseñas. El directorio y Diagnóstico paginan en el servidor; Reportes recupera solo el detalle
+al avanzar, y el selector consulta a demanda. La importación CSV cede el bucle por lotes y el fondo
+WebGL se puede apagar. En la revisión actual no quedan `node_modules` versionados, ni el componente
+`WebCapture.tsx` ni el alta con nombre fijo citados en el análisis histórico: no se repitió esa limpieza.
+En Chromium local, paginar reportes emitió una sola solicitud al historial y ninguna adicional al
+resumen o al directorio. Un CSV sintético con 1.000 filas en SQLite demoró 261 ms; se atendieron
+36 solicitudes de salud mientras se importaba. En esa corrida el p95 de salud pasó de 7 a 14,2 ms.
+No es una medición de producción ni de concurrencia real con el motor facial.
+Falta medir con una tablet real y el pico de carga esperado, sin ajustar umbrales ni resolución.
+
 ## 6. Producto, IA e infraestructura
 
 ### Piloto recomendado

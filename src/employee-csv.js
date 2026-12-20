@@ -1,3 +1,4 @@
+import {setImmediate as yieldLoop} from 'node:timers/promises';
 import { parse } from 'csv-parse/sync';
 import { AppError, ERROR_CODES } from './http-errors.js';
 import { parseEmployeeInput } from './validators.js';
@@ -95,7 +96,10 @@ export async function importEmployeeCsv(dataBase64, { createEmployee, actorUserI
     }
   }
 
+  let processed=0;
   for (const { row, employee } of validated) {
+    // SQLite resolves writes immediately; yield periodically so health and check-in can run.
+    if (++processed % 25===0) await yieldLoop();
     try {
       await createEmployee({
         ...employee, comprefaceSubject: null, comprefaceImageId: null, actorUserId

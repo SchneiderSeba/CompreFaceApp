@@ -78,7 +78,7 @@ export async function applyFaceOperation({ image, ...input }) {
   try {
     face = await addCapturedFace(validated, op.subject);
   } catch (error) {
-    const rejected = error.statusCode === 422;
+    const rejected = error.status === 422;
     await store.markUpload(op.id, rejected ? 'failed' : 'uncertain', rejected ? 'FACE_REJECTED' : 'REMOTE_RESULT_UNKNOWN');
     if (!rejected) throw pending(op);
     return publicResult(await store.get(op.id));

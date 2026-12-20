@@ -9,6 +9,13 @@ import type { AuthUser, RecognitionResponse } from './types';
 
 function App() {
   const [route, setRoute] = useState(window.location.pathname);
+  const [reduceMotion,setReduceMotion]=useState(()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  useEffect(()=>{
+    const preference=window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync=()=>setReduceMotion(preference.matches);
+    preference.addEventListener('change',sync);
+    return ()=>preference.removeEventListener('change',sync);
+  },[]);
   const [welcomeRecognition, setWelcomeRecognition] = useState<RecognitionResponse | null>(null);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -99,7 +106,7 @@ function App() {
     setRoute('/');
   }, []);
 
-  const particles = (
+  const particles = import.meta.env.VITE_UI_PARTICLES==='false' || reduceMotion ? null : (
     <ParticlesBackground
       particleColors={['#ffffff', '#ffffff']}
       particleCount={200}

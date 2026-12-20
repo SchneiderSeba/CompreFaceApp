@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { API_URL, api, isApiError } from '../api';
+import { apiPath, api, isApiError } from '../api';
+import { EmployeePicker } from './EmployeePicker';
 import type { AttendanceReport, Employee } from '../types';
 
 type Period = 'day' | 'week' | 'month' | 'range';
@@ -20,10 +21,12 @@ const civilDate = (day: string, short = false) => new Date(day+'T00:00:00Z').toL
 const method = (value: string | null | undefined) => value === 'manual' ? 'Marcación manual'
   : value === 'face' ? 'Marcación facial' : 'Método no registrado';
 
-export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
-  employees: Employee[]; onEmployee: (employee: Employee) => void; onUnauthorized: () => void
+export function AttendanceReports({onEmployee,onUnauthorized}: {
+  onEmployee:(id:number)=>void;onUnauthorized:()=>void
 }) {
   const [draft,setDraft] = useState(initial);
+  const [picked,setPicked] = useState<Employee|null>(null);
+  const [appliedName,setAppliedName] = useState('');
   const [query,setQuery] = useState<Query>({filters:initial,page:1});
   const [result,setResult] = useState<AttendanceReport | null>(null);
   const [error,setError] = useState('');
@@ -58,8 +61,15 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
       setBusy(true);
       setError('');
       try {
-        const {data} = await api.get<AttendanceReport>('/api/admin/reports',{params:reportParams(query),signal:request.signal});
-        if (!request.signal.aborted) setResult(data);
+        if (query.asOf) {
+          const {data}=await api.get<AttendanceReport['checkIns']>('/api/admin/check-ins',{
+            params:reportParams(query),signal:request.signal
+          });
+          if(!request.signal.aborted) setResult(previous=>previous ? {...previous,checkIns:data} : null);
+        } else {
+          const {data}=await api.get<AttendanceReport>('/api/admin/reports',{params:reportParams(query),signal:request.signal});
+          if(!request.signal.aborted) setResult(data);
+        }
       } catch (reason) {
         if (request.signal.aborted) return;
         if (isApiError(reason) && reason.response?.status===401) onUnauthorized();
@@ -87,7 +97,7 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
   };
   const filterChanged=Object.keys(draft).some(k=>draft[k as keyof Filters]!==query.filters[k as keyof Filters]);
   const csvUrl = summary && !busy && !error && !filterChanged
-    ? API_URL+'/api/admin/reports/daily.csv?'+new URLSearchParams(reportParams(query,summary.period.asOf)).toString()
+    ? apiPath('/api/admin/reports/daily.csv')+'?'+new URLSearchParams(reportParams(query,summary.period.asOf)).toString()
     : '';
 
   return <div className="admin-content" aria-busy={busy}>
@@ -99,7 +109,7 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
       </div>
       <form className="filter-row" onSubmit={(event)=>{
         event.preventDefault();
-        if (!invalidRange && !saving) { setAdjustment(null);setBusy(true);setQuery({filters:draft,page:1}); }
+        if (!invalidRange && !saving) { setAdjustment(null);setBusy(true);setAppliedName(picked?.displayName ?? '');setQuery({filters:draft,page:1}); }
       }}>
         <label>Período<select value={draft.period} onChange={(e)=>setDraft({...draft,period:e.target.value as Period})}>
           {Object.entries(periods).map(([key,title])=><option key={key} value={key}>{title}</option>)}
@@ -108,11 +118,8 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
           <label>Desde<input type="date" required value={draft.from} onChange={(e)=>setDraft({...draft,from:e.target.value})}/></label>
           <label>Hasta<input type="date" required min={draft.from || undefined} value={draft.to} onChange={(e)=>setDraft({...draft,to:e.target.value})}/></label>
         </>}
-        <label>Empleado<select value={draft.employeeId} onChange={(e)=>setDraft({...draft,employeeId:e.target.value})}>
-          <option value="">Todos</option>{employees.map(employee=><option key={employee.id} value={employee.id}>
-            {employee.displayName} · {employee.employeeCode}
-          </option>)}
-        </select></label>
+        <EmployeePicker value={picked} onChange={(employee)=>{setPicked(employee);setDraft({...draft,employeeId:employee ? String(employee.id) : ''});}}
+          onUnauthorized={onUnauthorized} disabled={saving}/>
         <button className="primary-action" type="submit" disabled={invalidRange || busy || saving}>Aplicar filtros</button>
       </form>
       {draft.period==='range' && <p className="report-note">Ambas fechas se incluyen. Máximo: 366 días.</p>}
@@ -121,7 +128,7 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
       {summary && !busy && !error && <p className="report-note">
         <strong>{civilDate(summary.period.from)} al {civilDate(summary.period.to)}</strong> · {summary.period.timeZone} ·
         corte {formattedInstant(summary.period.asOf)}
-        {query.filters.employeeId && <> · {employees.find(item=>String(item.id)===query.filters.employeeId)?.displayName ?? 'Empleado seleccionado'}</>}
+        {query.filters.employeeId && <> · {appliedName || 'Empleado seleccionado'}</>}
       </p>}
     </section>
     {!busy && !error && result && summary && history && <>
@@ -148,9 +155,7 @@ export function AttendanceReports({ employees, onEmployee, onUnauthorized }: {
           <div className="panel-heading"><div><p className="app-kicker">Hasta 50 personas con marcas</p><h3>Actividad por empleado</h3></div></div>
           <div className="activity-chart">
             {result.employeeActivity.length===0 && <p className="admin-empty">No hay marcaciones para comparar.</p>}
-            {result.employeeActivity.map(item=><button type="button" key={item.employeeId} onClick={()=>{
-              const employee=employees.find(entry=>entry.id===item.employeeId); if (employee) onEmployee(employee);
-            }}>
+            {result.employeeActivity.map(item=><button type="button" key={item.employeeId} onClick={()=>onEmployee(item.employeeId)}>
               <span><strong>{item.displayName}</strong><small>{item.employeeCode}</small></span>
               <i><b style={{width:`${item.count/maxEmployee*100}%`}}/></i><em>{item.count}</em>
             </button>)}

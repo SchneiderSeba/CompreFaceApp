@@ -55,3 +55,11 @@ test('recognition reports missing configuration without crashing the process', a
   assert.equal(body.services.backend, 'ok');
   assert.equal(body.services.compreface, 'not_configured');
 });
+
+test('production refuses to start without configured PostgreSQL even with a SQLite path', async () => {
+  const {execFile}=await import('node:child_process');
+  const {promisify}=await import('node:util');
+  await assert.rejects(promisify(execFile)(process.execPath,['--input-type=module','-e',"await import('./database-provider.js')"],{
+    env:{...process.env,NODE_ENV:'production',DATABASE_URL:'',DATABASE_PATH:':memory:'}
+  }),error=>error.code===1 && /DATABASE_URL es obligatoria en producción/.test(error.stderr));
+});

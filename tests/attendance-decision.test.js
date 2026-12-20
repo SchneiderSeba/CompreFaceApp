@@ -3,7 +3,9 @@ import { after, test } from 'node:test';
 
 process.env.DATABASE_PATH = ':memory:';
 delete process.env.DATABASE_URL;
-const { chooseAttendanceCandidate, decideAttendance } = await import('../attendanceDecision.js');
+const { decideAttendance } = await import('../attendanceDecision.js');
+const { chooseAttendanceCandidate } = await import('../src/attendance-rule.js');
+const { adaptRecognition } = await import('../faceRecognice.js');
 const { closeDatabase } = await import('../database-provider.js');
 after(closeDatabase);
 
@@ -15,7 +17,7 @@ const frame = (...result) => ({ result });
 const evidence = { image: {}, kioskId: 'terminal-example-abcd', sessionDigest: 'a'.repeat(64), idempotencyKey: 'capture-example-abcd' };
 
 test('requires one face at sufficient confidence and ranks distinct, finite candidates', () => {
-  assert.deepEqual(chooseAttendanceCandidate(frame(candidate([weak, high])), config), {
+  assert.deepEqual(chooseAttendanceCandidate([{detectionProbability:.95,candidates:[weak,high]}], config), {
     subject: high.subject, similarity: high.similarity, detectionProbability: .95
   });
   const uncertain = [
@@ -27,7 +29,7 @@ test('requires one face at sufficient confidence and ranks distinct, finite cand
     frame(candidate([{ ...high, similarity: Infinity }])),
     frame(candidate([high], null))
   ];
-  for (const result of uncertain) assert.equal(chooseAttendanceCandidate(result, config), null);
+  for (const result of uncertain) assert.equal(chooseAttendanceCandidate(adaptRecognition(result), config), null);
 });
 
 test('rejects an unmapped top candidate without using the runner-up; never writes', async () => {

@@ -1,3 +1,4 @@
+import {AppError} from './src/http-errors.js';
 import { compreFaceBaseUrl } from './clientCompreFace.js';
 import 'dotenv/config';
 
@@ -26,8 +27,8 @@ export const recognitionConfiguration = {
   timeoutMs
 };
 
-function serviceError(code, statusCode) {
-  return Object.assign(new Error(code), { code, statusCode });
+function serviceError(code,status) {
+  return new AppError(code,code,status,{expose:false});
 }
 
 async function parseResponse(response) {
@@ -93,7 +94,7 @@ export async function checkRecognitionService() {
 
 export async function addCapturedFace(image, name) {
   const normalizedName = typeof name === 'string' ? name.trim() : '';
-  if (!normalizedName) throw Object.assign(new Error('El nombre es obligatorio'), { statusCode: 400 });
+  if (!normalizedName) throw new AppError('INVALID_INPUT','El nombre es obligatorio.',400);
 
   try {
     const response = await requestCompreFace('/api/v1/recognition/faces', {
@@ -107,7 +108,7 @@ export async function addCapturedFace(image, name) {
     return { success: true, name: normalizedName, image_id: response.image_id, subject: response.subject };
   } catch (error) {
     if (error.upstreamStatus === 400) {
-      throw Object.assign(new Error('No se detectó un rostro con suficiente claridad.'), { statusCode: 422 });
+      throw new AppError('FACE_REJECTED','No se detectó un rostro con suficiente claridad.',422);
     }
     throw error;
   }
@@ -121,6 +122,14 @@ export async function deleteCapturedFace(imageId) {
     // A previous attempt may have completed even if its response was lost.
     if (error.upstreamStatus !== 404) throw error;
   }
+}
+
+export function adaptRecognition(response) {
+  if (!Array.isArray(response?.result) || response.result.length !== 1) return [];
+  return response.result.map(face => ({
+    detectionProbability:face?.box?.probability,
+    candidates:face?.subjects
+  }));
 }
 
 export async function recognizFace(image, signal) {

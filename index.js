@@ -38,7 +38,7 @@ import {
 } from './database-provider.js';
 import { getSessionToken, isAdminEnabled, requireAdmin, SESSION_COOKIE } from './auth.js';
 import { AppError, ERROR_CODES, sendError } from './src/http-errors.js';
-import { parseEmployeeInput, parsePositiveId, parseSubjectInput } from './src/validators.js';
+import { isUniqueViolation, parseEmployeeFilters, parseEmployeeInput, parseFaceLink, parsePositiveId } from './src/validators.js';
 import { abandonFaceOperation, applyFaceOperation, listFaceOperations, requestKey as requireOperationKey, retryFaceOperation, verifyEmployeeFace } from './src/face-operations.js';
 import { decideAttendance } from './attendanceDecision.js';
 import { MAX_IMAGE_JSON_BYTES, validateImage } from './src/image-policy.js';
@@ -97,6 +97,7 @@ function jsonOnly(req, _res, next) {
   next();
 }
 const imageSlots = concurrencyGate(3);
+let importRunning=false;
 const loginAttempts = boundedCounters({ limit: 5, windowMs: 15 * 60_000 });
 const pairingAttempts = boundedCounters({ limit: 12, windowMs: 10 * 60_000 });
 const ipCaptures = boundedCounters({ limit: 120, windowMs: 60_000 });
@@ -146,7 +147,7 @@ app.delete('/admin/kiosks/:id', requireAdmin, async (req, res) => {
 app.post('/admin/checkins/manual', requireAdmin, jsonOnly, smallJson, async (req, res) => {
   const employeeId = parsePositiveId(String(req.body?.employeeId ?? ''), 'El empleado');
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (!reason || reason.length > 240 || /[\p{C}]/u.test(reason)) {
+  if (!validAdjustmentReason(reason)) {
     return res.status(400).json({ code: 'INVALID_REASON', error: 'Ingresá un motivo de hasta 240 caracteres.' });
   }
   const result = await createManualCheckIn({ employeeId, reason, actorUserId: req.user.id, requestKey: requireOperationKey(req.get('Idempotency-Key')) });
@@ -162,11 +163,11 @@ app.post('/api/auth/login', quota(loginAttempts, requestKey), jsonOnly, smallJso
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const admin = username && username.length <= 120 && password.length <= 512
     ? await findAdminByUsername(username) : null;
-  if (!admin || !verifyPassword(password, admin.password_hash)) {
+  if (!admin || !(await verifyPassword(password,admin.password_hash))) {
     return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
   }
   loginAttempts.clear(requestKey(req));
-  const session = await createSession(admin.id);
+  const session = await createSession(admin.id,admin.password_hash);
   if (!session) return res.status(503).json({ error: 'El acceso administrativo no está disponible.' });
   setProtectedCookie(res, SESSION_COOKIE, session.token, session.maxAgeSeconds);
   res.json({ user: { id: admin.id, username: admin.username, displayName: admin.display_name, role: admin.role } });
@@ -192,11 +193,16 @@ app.post('/api/auth/refresh', async (req, res) => {
 });
 
 app.get('/api/employees', requireAdmin, async (req, res) => {
-  const { search = '', active, sort = 'name', page, pageSize } = req.query;
-  if (search || active !== undefined || page || pageSize || sort !== 'name') {
-    return res.json(await listEmployeesPage({ search, active: active === undefined ? undefined : active === 'true', sort, page, pageSize }));
+  if (['search','active','sort','page','pageSize'].some(key=>key in req.query)) {
+    return res.set('Cache-Control','private, no-store').json(await listEmployeesPage(parseEmployeeFilters(req.query)));
   }
-  res.json({ employees: await listEmployees() });
+  res.set('Cache-Control','private, no-store').json({ employees: await listEmployees() });
+});
+app.get('/api/employees/:id', requireAdmin, async (req,res) => {
+  const id=parsePositiveId(req.params.id,'El empleado');
+  const employee=await getEmployeeById(id);
+  if (!employee) throw new AppError('NOT_FOUND','Empleado no encontrado.',404);
+  res.set('Cache-Control','private, no-store').json({employee});
 });
 
 app.get('/api/admin/audit-log', requireAdmin, async (req, res) => {
@@ -208,11 +214,15 @@ app.get('/api/admin/audit-log', requireAdmin, async (req, res) => {
 });
 
 app.post('/api/admin/employees/import', requireAdmin, jsonOnly, importJson, async (req, res) => {
-  const result = await importEmployeeCsv(req.body?.dataBase64, {
-    createEmployee: createEmployeeWithIdempotency, actorUserId: req.user.id,
-    onInternalError: () => logRequestFailure(req, 'EMPLOYEE_IMPORT_FAILED')
-  });
-  res.status(201).json(result);
+  if (importRunning) throw new AppError('IMPORT_BUSY','Ya hay una importación en curso.',429);
+  importRunning=true;
+  try {
+    const result = await importEmployeeCsv(req.body?.dataBase64, {
+      createEmployee: createEmployeeWithIdempotency, actorUserId: req.user.id,
+      onInternalError: () => logRequestFailure(req, 'EMPLOYEE_IMPORT_FAILED')
+    });
+    res.status(201).json(result);
+  } finally {importRunning=false;}
 });
 
 app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
@@ -241,33 +251,15 @@ app.get('/api/admin/reports/daily.csv', requireAdmin, async (req, res) => {
 });
 
 app.patch('/api/employees/:id', requireAdmin, jsonOnly, smallJson, async (req, res) => {
+  const id=parsePositiveId(req.params.id,'El empleado');
+  const input=parseEmployeeInput(req.body);
   try {
-    const id = parsePositiveId(req.params.id, 'El empleado');
-    const body = req.body ?? {};
-    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
-    const employeeCode = typeof body.employeeCode === 'string'
-      ? body.employeeCode.trim().toUpperCase()
-      : '';
-
-    if (!Number.isInteger(id) || id <= 0) {
-      return res.status(400).json({ error: 'El empleado no es válido' });
-    }
-    if (!displayName || displayName.length > 120) {
-      return res.status(400).json({ error: 'El nombre debe tener entre 1 y 120 caracteres' });
-    }
-    if (!/^[A-Z0-9_-]{2,32}$/.test(employeeCode)) {
-      return res.status(400).json({ error: 'El legajo debe tener entre 2 y 32 letras, números, guiones o guiones bajos' });
-    }
-
-    const employee = await updateEmployee({ id, displayName, employeeCode, actorUserId: req.user.id });
-    if (!employee) return res.status(404).json({ error: 'Empleado no encontrado' });
-    res.json({ employee });
+    const employee=await updateEmployee({id,...input,actorUserId:req.user.id});
+    if (!employee) throw new AppError('NOT_FOUND','Empleado no encontrado.',404);
+    res.json({employee});
   } catch (error) {
-    const duplicate = error.code === '23505' || error.message?.includes('UNIQUE constraint failed');
-    if (!duplicate) logRequestFailure(req, 'EMPLOYEE_UPDATE_FAILED');
-    res.status(duplicate ? 409 : 500).json({
-      error: duplicate ? 'Ya existe un empleado con ese legajo' : 'No se pudo actualizar el empleado'
-    });
+    if (isUniqueViolation(error)) throw new AppError('DUPLICATE','Ya existe un empleado con ese legajo.',409);
+    throw error;
   }
 });
 
@@ -283,9 +275,8 @@ async function faceWrite(req, res, kind) {
   const release = req.holdCaptureSlot?.();
   try {
     const id = kind === 'enroll' ? null : parsePositiveId(req.params.id, 'El empleado');
-    const { image, name, employeeCode } = req.body ?? {};
-    if (kind !== 'remove' && !image) return res.status(400).json({ error: 'No image provided' });
-    const data = kind === 'enroll' ? parseEmployeeInput({ name, employeeCode }) : {};
+    const {image} = req.body ?? {};
+    const data = kind === 'enroll' ? parseEmployeeInput(req.body) : {};
     const result = await applyFaceOperation({ kind, actor: req.user.id, key: requireOperationKey(req.get('Idempotency-Key')),
       employeeId: id, displayName: data.displayName, code: data.employeeCode, image });
     if (kind === 'enroll') {
@@ -303,9 +294,18 @@ app.post('/api/employees/:id/face', requireAdmin, imageSlots, jsonOnly, pictureJ
   (req, res) => faceWrite(req, res, 'replace'));
 app.delete('/api/employees/:id/face', requireAdmin, (req, res) => faceWrite(req, res, 'remove'));
 
-app.get('/api/admin/face-diagnostics', requireAdmin, async (_req, res) => {
-  const [diagnostics, operations] = await Promise.all([getFaceDiagnostics(), listFaceOperations()]);
-  res.json({ diagnostics, operations });
+app.get('/api/admin/face-diagnostics', requireAdmin, async (req, res) => {
+  const page = req.query.page === undefined ? null : parseEmployeeFilters(req.query);
+  const [data,operations] = await Promise.all([
+    page ? listEmployeesPage(page) : getFaceDiagnostics(), listFaceOperations()
+  ]);
+  if (page) {
+    const {employees,...metadata}=data;
+    const diagnostics=employees.map(employee=>({employee,subject:employee.comprefaceSubject,
+      imageId:employee.comprefaceImageId,synchronization:employee.comprefaceImageId ? 'registered' : 'pending'}));
+    return res.set('Cache-Control','private, no-store').json({...metadata,diagnostics,operations});
+  }
+  res.set('Cache-Control','private, no-store').json({diagnostics:data,operations});
 });
 app.get('/api/admin/face-diagnostics/:id/verification', requireAdmin, async (req, res) => {
   const id = parsePositiveId(req.params.id, 'El empleado');
@@ -323,21 +323,15 @@ app.post('/api/admin/face-operations/:id/abandon', requireAdmin, async (req, res
 
 app.patch('/api/admin/face-diagnostics/:id', requireAdmin, jsonOnly, smallJson, async (req, res) => {
   const id = parsePositiveId(req.params.id, 'El empleado');
-  const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
-  const imageId = typeof req.body?.imageId === 'string' && req.body.imageId.trim() ? req.body.imageId.trim() : null;
-  parseSubjectInput(subject);
-  if (req.body?.imageId != null && typeof req.body.imageId !== 'string') {
-    throw new AppError('INVALID_INPUT','Referencia de imagen inválida.',400);
-  }
+  const {subject,imageId}=parseFaceLink(req.body);
   try {
-    if (imageId && (!/^[a-zA-Z0-9_-]{1,128}$/.test(imageId) || !(await verifyFaceLink({ subject, imageId })))) {
+    if (imageId && !(await verifyFaceLink({ subject, imageId }))) {
       throw new AppError('UNVERIFIED_LINK', 'El motor no verificó ese vínculo.', 422);
     }
     await faceOperationStore.reassign({ id, subject, imageId, actor: req.user.id });
     res.json({ employee: await getEmployeeById(id), synchronization: imageId ? 'verified' : 'pending' });
   } catch (error) {
-    if (error.code === '23505' || error.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
-       error.message?.includes('UNIQUE constraint failed')) {
+    if (isUniqueViolation(error)) {
       throw new AppError('DUPLICATE','Ese sujeto ya está vinculado a otro empleado.',409);
     }
     if (error.code === 'recognition_unavailable') throw new AppError('PROVIDER_UNAVAILABLE','No se pudo consultar al motor.',503);
@@ -360,12 +354,17 @@ app.post(['/recognize', '/recognize-face'], quota(ipCaptures, requestKey), requi
       if (!/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey ?? '')) {
         throw new AppError('INVALID_CAPTURE_REFERENCE', 'Referencia de captura inválida.', 400);
       }
-      const image = await validateImage(req.body?.image);
-      const decision = await decideAttendance({
-        image, kioskId: req.kiosk.id, sessionDigest: req.kiosk.sessionDigest,
-        idempotencyKey, signal: abort.signal
+      const decoding=performance.now();
+      const image=await validateImage(req.body?.image);
+      const timings={image:performance.now()-decoding};
+      const decision=await decideAttendance({
+        image,kioskId:req.kiosk.id,sessionDigest:req.kiosk.sessionDigest,
+        idempotencyKey,signal:abort.signal,timings
       });
-      if (!res.destroyed) res.status(decision.status === 'accepted' ? 200 : 422).json(decision);
+      if (!res.destroyed) {
+        res.set('Server-Timing',Object.entries(timings).map(([stage,ms])=>stage+';dur='+ms.toFixed(1)).join(', '));
+        res.status(decision.status==='accepted' ? 200 : 422).json(decision);
+      }
     } catch (error) {
       const status = error instanceof AppError ? error.status : 503;
       const code = status < 500 && error instanceof AppError ? error.code : 'RECOGNITION_UNAVAILABLE';

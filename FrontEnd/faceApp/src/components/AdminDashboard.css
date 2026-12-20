@@ -105,3 +105,6 @@
 .employee-audit li { padding: .55rem 0; overflow-wrap: anywhere; }
 .employee-audit li + li { border-top: 1px solid var(--border, #555); }
 .recent-list .report-void { grid-column: 2 / -1; justify-self: start; }
+
+.employee-picker { display:flex; flex-wrap:wrap; gap:.5rem; align-items:end; min-width:0; }
+.employee-picker small { flex-basis:100%; overflow-wrap:anywhere; }

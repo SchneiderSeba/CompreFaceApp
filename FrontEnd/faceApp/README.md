@@ -121,3 +121,17 @@ nuevo después de guardar. La marcación original no se borra. La ficha del empl
 **Ver historial de cambios** con fechas, actores y motivos; si no había un actor registrado,
 se indica explícitamente. Las fichas sin rostro muestran **Sin vínculo** y siguen habilitadas
 para la marcación manual mientras estén activas.
+
+### Panel, entorno y rendimiento
+
+- **Reportes:** aplicar filtros recarga el resumen. Cambiar la página carga solo el detalle y
+  conserva su corte. El selector de empleados busca solo al interactuar; abrir la ficha trae
+  solo el empleado elegido. El CSV conserva el mismo corte.
+- **Empleados:** directorio paginado en el servidor (20 por página), con buscador, estado y orden.
+  **Diagnóstico de sincronización** carga por separado y también pagina. Los errores no bloquean
+  las otras vistas y las consultas anteriores se cancelan al cambiar de filtro.
+- Las fotos JPEG/PNG de hasta 2 MiB y CSV de hasta 256 KiB se leen de manera asíncrona con
+  los mismos límites antes de enviarlos. Vite dev siempre llama al proxy local, incluso si hay
+  un `VITE_API_URL` anterior en el entorno. En Railway se mantiene el proxy del mismo origen.
+- `VITE_UI_PARTICLES=false` deshabilita el fondo WebGL; también se respeta la preferencia del
+  sistema de movimiento reducido. Esto no afecta la captura ni los registros.

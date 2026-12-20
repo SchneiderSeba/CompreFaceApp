@@ -86,6 +86,6 @@ test('verifies metadata for the exact subject and enrollment image, without down
 test('does not expose the upstream error payload', async () => {
   global.fetch = async () => new Response('synthetic-sensitive-content', { status: 500 });
   await assert.rejects(recognizFace({ buffer: Buffer.from('mock'), mimeType: 'image/png', extension: 'png' }), {
-    message: 'recognition_unavailable', statusCode: 502
+    message: 'recognition_unavailable', status: 502
   });
 });
