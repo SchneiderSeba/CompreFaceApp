@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 async function openDiagnostics(page: Page) {
   await page.route('**/api/auth/me', route => route.fulfill({
-    json: { user: { id: 1, username: 'admin-prueba', role: 'admin' } },
+    json: { user: { id: 1, username: 'admin-prueba', displayName: 'Admin de prueba', role: 'admin' } },
   }));
   await page.route('**/api/employees?**', route => route.fulfill({
     json: { employees: [], total: 0, page: 1, pageSize: 20 },
