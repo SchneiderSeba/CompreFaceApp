@@ -130,8 +130,17 @@ para la marcación manual mientras estén activas.
 - **Empleados:** directorio paginado en el servidor (20 por página), con buscador, estado y orden.
   **Diagnóstico de sincronización** carga por separado y también pagina. Los errores no bloquean
   las otras vistas y las consultas anteriores se cancelan al cambiar de filtro.
+  Si falla otra página del diagnóstico, la última página confirmada conserva sus
+  filas y número. **Reintentar página N** vuelve a pedir la página fallida sin
+  reiniciar el directorio.
 - Las fotos JPEG/PNG de hasta 2 MiB y CSV de hasta 256 KiB se leen de manera asíncrona con
   los mismos límites antes de enviarlos. Vite dev siempre llama al proxy local, incluso si hay
   un `VITE_API_URL` anterior en el entorno. En Railway se mantiene el proxy del mismo origen.
 - `VITE_UI_PARTICLES=false` deshabilita el fondo WebGL; también se respeta la preferencia del
   sistema de movimiento reducido. Esto no afecta la captura ni los registros.
+
+### Pruebas de navegador
+
+Desde este módulo: `npm ci`, `npx playwright install chromium` y
+`npm run test:browser`. Se abre el panel real con respuestas sintéticas; no
+hace falta iniciar el backend ni usar cuentas o datos reales.
