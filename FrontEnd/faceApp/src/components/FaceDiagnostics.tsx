@@ -2,39 +2,56 @@ import {useEffect,useState} from 'react';
 import {api,apiErrorMessage,isApiError} from '../api';
 import type {FaceDiagnostic,FaceOperation} from '../types';
 
+const pageSize = 20;
+type DiagnosticPage = {
+  page: number;
+  total: number;
+  diagnostics: FaceDiagnostic[];
+  operations: FaceOperation[];
+};
+type PageRequest = {page: number};
+
 export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>void;revision:number}) {
-  const [diagnostics,setDiagnostics]=useState<FaceDiagnostic[]>([]);
-  const [operations,setOperations]=useState<FaceOperation[]>([]);
+  const [loaded,setLoaded]=useState<DiagnosticPage|null>(null);
+  const [requested,setRequested]=useState<PageRequest>({page:1});
+  const [completed,setCompleted]=useState<{request:PageRequest;revision:number;error:string}|null>(null);
+  const diagnosticLoading=completed?.request!==requested || completed.revision!==revision;
+  const pageError=diagnosticLoading ? '' : completed.error;
+  const {page,diagnostics,operations,total}=loaded ?? {page:1,diagnostics:[],operations:[],total:0};
   const [diagnosticNotice,setDiagnosticNotice]=useState('');
-  const [diagnosticLoading,setLoading]=useState(true);
   const [diagnosticImage,setDiagnosticImage]=useState('');
   const [diagnosticSubject,setDiagnosticSubject]=useState('');
   const [diagnosticEmployeeId,setDiagnosticEmployeeId]=useState<number|null>(null);
   const [diagnosticSaving,setDiagnosticSaving]=useState(false);
-  const [page,setPage]=useState(1);
-  const [total,setTotal]=useState(0);
-  const [reload,setReload]=useState(0);
   const handleError=(error:unknown)=>apiErrorMessage(error,onUnauthorized);
   useEffect(()=>{
     const request=new AbortController();
-    void api.get<{diagnostics:FaceDiagnostic[];operations:FaceOperation[];total:number}>('/api/admin/face-diagnostics',{
-      params:{page,pageSize:20},signal:request.signal
+    void api.get<DiagnosticPage>('/api/admin/face-diagnostics',{
+      params:{page:requested.page,pageSize},signal:request.signal
     }).then(({data})=>{
-      if(!request.signal.aborted) {setDiagnostics(data.diagnostics);setOperations(data.operations);setTotal(data.total);}
+      if(request.signal.aborted) return;
+      setLoaded(data);
+      setCompleted({request:requested,revision,error:''});
     }).catch((error:unknown)=>{
-      if(!request.signal.aborted) setDiagnosticNotice(apiErrorMessage(error,onUnauthorized,'No se pudo cargar el diagnóstico.'));
-    }).finally(()=>{if(!request.signal.aborted)setLoading(false);});
+      if(request.signal.aborted) return;
+      setCompleted({request:requested,revision,error:apiErrorMessage(error,onUnauthorized,
+        'No se pudo cargar el diagnóstico.')});
+    });
     return ()=>request.abort();
-  },[page,revision,reload,onUnauthorized]);
+  },[requested,revision,onUnauthorized]);
+
+  const loadPage=(target:number)=>{
+    setDiagnosticEmployeeId(null);
+    setRequested({page:target});
+  };
 
   const saveDiagnosticSubject = async (diagnostic: FaceDiagnostic) => {
     setDiagnosticSaving(true);
     setDiagnosticNotice('');
     try {
       await api.patch(`/api/admin/face-diagnostics/${diagnostic.employee.id}`, { subject: diagnosticSubject, imageId: diagnosticImage || null });
-      setReload(n=>n+1);
+      loadPage(page);
       setDiagnosticNotice(diagnosticImage ? 'Vínculo verificado y guardado.' : 'Sujeto guardado sin imagen. El fichaje facial queda pendiente.');
-      setDiagnosticEmployeeId(null);
     } catch (unknownError) {
       setDiagnosticNotice(handleError(unknownError));
     } finally { setDiagnosticSaving(false); }
@@ -45,7 +62,7 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
     setDiagnosticNotice('');
     try {
       const { data } = await api.get<{ synchronization: FaceDiagnostic['synchronization'] }>(`/api/admin/face-diagnostics/${id}/verification`);
-      setDiagnostics(items => items.map(item => item.employee.id === id ? { ...item, synchronization: data.synchronization } : item));
+      setLoaded(current => current && {...current,diagnostics:current.diagnostics.map(item => item.employee.id === id ? { ...item, synchronization: data.synchronization } : item)});
     } catch (error) {
       setDiagnosticNotice('No se pudo verificar el vínculo en el motor.');
       handleError(error);
@@ -58,7 +75,7 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
     setDiagnosticNotice('');
     try {
       const { data } = await api.post<{ operation: FaceOperation }>(`/api/admin/face-operations/${id}/${abandon ? 'abandon' : 'retry'}`);
-      setReload(n=>n+1);
+      loadPage(page);
       setDiagnosticNotice(data.operation.status === 'complete' ? 'Operación confirmada.'
         : data.operation.status === 'failed' ? 'El cambio no se aplicó: los datos locales ya cambiaron.'
         : data.operation.status === 'orphan_watch' ? 'El envío está descartado. Podés usar una nueva captura; queda pendiente la revisión de la referencia descartada.'
@@ -72,14 +89,18 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
   return (
             <section className="dashboard-panel employee-table-panel">
               <div className="panel-heading"><div><p className="app-kicker">CompreFace</p><h3>Diagnóstico de sincronización</h3></div></div>
-              {diagnosticLoading && <p role="status">Cargando diagnóstico…</p>}
+              {diagnosticLoading && <p role="status">Cargando página {requested.page}…</p>}
+              {pageError && <p role="alert">Página {requested.page}: {pageError}{' '}
+                <button type="button" className="secondary-action" disabled={diagnosticLoading || diagnosticSaving}
+                  onClick={()=>loadPage(requested.page)}>Reintentar página {requested.page}</button>
+              </p>}
               {diagnosticNotice && <p role="status">{diagnosticNotice}</p>}
               {operations.length > 0 && <ul aria-label="Operaciones faciales pendientes">{operations.map(operation => <li key={operation.id}>
                 {({enroll:'Alta',replace:'Reemplazo',remove:'Eliminación'})[operation.kind]} · {operation.employeeId ? `Empleado #${operation.employeeId} · ` : ''}
                 {operation.status === 'cleanup_pending' ? 'Limpieza pendiente' : operation.status === 'uploading' ? 'Procesando' : operation.status === 'orphan_watch' ? 'Descartada, sin confirmar ausencia en el motor' : 'Resultado pendiente de verificar'} · {operation.attempts} intento(s)
-                <button type="button" className="secondary-action" disabled={diagnosticSaving} onClick={() => void retryOperation(operation.id)}>Reconciliar</button>
+                <button type="button" className="secondary-action" disabled={diagnosticLoading || diagnosticSaving} onClick={() => void retryOperation(operation.id)}>Reconciliar</button>
                 {operation.status === 'uncertain' && operation.errorCode === 'REMOTE_RESULT_UNCONFIRMED' &&
-                  <button type="button" className="secondary-action" disabled={diagnosticSaving} onClick={() => void retryOperation(operation.id, true)}>Descartar envío</button>}
+                  <button type="button" className="secondary-action" disabled={diagnosticLoading || diagnosticSaving} onClick={() => void retryOperation(operation.id, true)}>Descartar envío</button>}
               </li>)}</ul>}
               <p>Para reasignar, ingresá también el ID de imagen. Si lo dejás vacío, se invalida el vínculo anterior y se suspende el fichaje facial de esa ficha.</p>
               <div className="employee-table-wrap">
@@ -93,18 +114,18 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
                         ? <input aria-label={`Nuevo ID de imagen de ${diagnostic.employee.displayName}`} value={diagnosticImage} onChange={(event) => setDiagnosticImage(event.target.value)} />
                         : diagnostic.imageId || '—'}</td>
                       <td>{({ registered:'Registrado localmente', pending:'Pendiente', verified:'Verificado', desynchronized:'Desincronizado' })[diagnostic.synchronization]}</td>
-                      <td><button type="button" className="secondary-action" disabled={diagnosticSaving || !diagnostic.imageId} onClick={() => void verifyDiagnostic(diagnostic.employee.id)}>Verificar</button><button type="button" className="secondary-action" disabled={diagnosticSaving || !diagnosticSubject || diagnosticEmployeeId !== diagnostic.employee.id} onClick={() => void saveDiagnosticSubject(diagnostic)}>Guardar</button></td>
+                      <td><button type="button" className="secondary-action" disabled={diagnosticLoading || diagnosticSaving || !diagnostic.imageId} onClick={() => void verifyDiagnostic(diagnostic.employee.id)}>Verificar</button><button type="button" className="secondary-action" disabled={diagnosticLoading || diagnosticSaving || !diagnosticSubject || diagnosticEmployeeId !== diagnostic.employee.id} onClick={() => void saveDiagnosticSubject(diagnostic)}>Guardar</button></td>
                     </tr>
                   ))}</tbody>
                 </table>
               </div>
-              <div className="modal-actions">
+              {loaded && <div className="modal-actions">
                 <button type="button" className="secondary-action" disabled={page<=1 || diagnosticLoading || diagnosticSaving}
-                  onClick={()=>{setLoading(true);setDiagnosticEmployeeId(null);setPage(page-1);}}>Anterior</button>
-                <span>Página {page} de {Math.max(1,Math.ceil(total/20))}</span>
-                <button type="button" className="secondary-action" disabled={page*20>=total || diagnosticLoading || diagnosticSaving}
-                  onClick={()=>{setLoading(true);setDiagnosticEmployeeId(null);setPage(page+1);}}>Siguiente</button>
-              </div>
+                  onClick={()=>loadPage(page-1)}>Anterior</button>
+                <span>Página {page} de {Math.max(1,Math.ceil(total/pageSize))}</span>
+                <button type="button" className="secondary-action" disabled={page*pageSize>=total || diagnosticLoading || diagnosticSaving}
+                  onClick={()=>loadPage(page+1)}>Siguiente</button>
+              </div>}
             </section>
   );
 }
