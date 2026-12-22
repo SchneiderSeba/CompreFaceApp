@@ -4,18 +4,20 @@ La base PostgreSQL de Railway es persistente mediante su volumen, pero la persis
 
 Procedimiento recomendado:
 
-1. Crear un backup lógico antes de cambios de esquema: `pg_dump "$DATABASE_URL" --format=custom --file=faceapp-YYYYMMDD-HHmm.dump`.
-2. Guardarlo en almacenamiento privado, cifrado y con retención.
-3. Restaurar en una base destino con `pg_restore --clean --if-exists --dbname="$DATABASE_URL" faceapp.dump` durante una ventana de mantenimiento.
-4. Verificar `/api/health`, login, empleados y un check-in de prueba.
+1. Configure `BACKUP_SOURCE_DATABASE_URL` en la sesión privada con el origen real y ejecute `node scripts/database-recovery.mjs backup faceapp-YYYYMMDD-HHmm.dump`. El script no sobrescribe dumps. Guárdelos en almacenamiento privado, cifrado y con retención; un archivo parcial tras un fallo no es utilizable.
+2. Para ensayar, arranque una instancia PostgreSQL aislada local, sin túneles hacia producción, con datos sintéticos o anonimizados. Cree una base **vacía** con nombre exclusivo `faceapp_restore_ensayo`. Configure por separado `RESTORE_TARGET_DATABASE_URL` (por ejemplo `postgresql://<user>:<password>@127.0.0.1:5432/faceapp_restore_ensayo?sslmode=disable`) y `RESTORE_CONFIRM_DATABASE=faceapp_restore_ensayo`. Los valores reales se introducen localmente; no se versionan ni comparten en logs.
+3. Ejecute `node scripts/database-recovery.mjs restore faceapp-YYYYMMDD-HHmm.dump`. Se rechazan nombres iguales a la base origen incluso con host o usuario distintos, destinos no locales, parámetros de URL ambiguos, nombres sin prefijo y bases no vacías; el destino debe ser desechable y aislado. No se usa `--clean`, ni se elimina o crea una base. La restauración es transaccional y omite ACL y propietarios originales. Use clientes PostgreSQL compatibles con el servidor y dump, disponibles en PATH. Si hay un conflicto de permisos, revise el entorno de ensayo en lugar de relajar las protecciones.
+4. Arranque el backend de ensayo conectado exclusivamente a la base restaurada, con CompreFace de ensayo. Verifique salud, login, empleados y un check-in sintético (sin datos biométricos reales). Para una recuperación de producción se necesita un procedimiento y autorización separados; este script es exclusivamente de ensayo.
 
 Las migraciones PostgreSQL se ejecutan en orden desde `migration_history` y son idempotentes. Deben probarse primero en staging.
 
-Las pruebas contra producción están en `tests/integration.production.test.js` y son opt-in:
+Las pruebas de integración de salud son opt-in y requieren un destino local explícito (el nombre histórico del archivo se conserva):
 
-```text
-RUN_INTEGRATION_TESTS=true npm test -- tests/integration.production.test.js
+```bash
+RUN_INTEGRATION_TESTS=true INTEGRATION_BACKEND_URL=http://127.0.0.1:3000 node --test tests/integration.production.test.js
 ```
+
+Nunca se usa la URL de Railway por defecto y se rechazan redirecciones HTTP. Vea [las pruebas de recuperación](tests/README.md).
 
 <div align="center">
 
