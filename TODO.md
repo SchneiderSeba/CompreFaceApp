@@ -81,7 +81,7 @@ Documento de planificación para mejorar la aplicación de control de acceso fac
 - [ ] Configurar límites de CPU, memoria y pool de conexiones PostgreSQL.
 - [ ] Documentar procedimiento de rollback y recuperación ante caída de CompreFace.
 - [ ] Añadir Dockerfile reproducible para backend y configuración de desarrollo local.
-- [ ] Automatizar CI: lint, tests, build frontend, pruebas de seguridad y migraciones.
+- [x] Automatizar CI: lint, tests, build frontend, pruebas de seguridad y migraciones en SQLite y PostgreSQL aislado, y Playwright.
 - [ ] Añadir pruebas de carga para múltiples tablets haciendo check-in al mismo tiempo.
 
 ## Prioridad P2 — calidad de código

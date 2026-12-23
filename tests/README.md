@@ -3,3 +3,7 @@
 Desde la raíz, `node --test tests/recovery-safety.test.js` prueba el CLI con ejecutables PostgreSQL simulados y datos sintéticos, sin abrir conexiones ni crear/limpiar bases reales. Incluye nombres de origen/destino repetidos (aunque cambie la dirección), opciones ambiguas, destino remoto, confirmación ausente y destino no vacío. La ruta exitosa verifica el uso de una transacción sin limpieza y sin credenciales en argumentos.
 
 La integración de salud del backend se omite por defecto. Con `RUN_INTEGRATION_TESTS=true` requiere `INTEGRATION_BACKEND_URL` explícita, en loopback. Ejecute únicamente con backend, CompreFace y PostgreSQL aislados de producción. No use túneles a producción. Vea el procedimiento de recuperación del README raíz.
+
+
+## CI de calidad
+`.github/workflows/quality.yml` ejecuta la suite completa en dos jobs: SQLite y PostgreSQL 17 real. El segundo crea cuatro bases vacías e independientes en un contenedor efímero: `faceapp_api`, `faceapp_attendance`, `faceapp_migration` y `faceapp_sessions`, configuradas mediante `CF_TEST_API_DATABASE_URL`, `ATTENDANCE_TEST_DATABASE_URL`, `CF_TEST_MIGRATION_DATABASE_URL` y `FACEAPP_SESSION_TEST_DATABASE_URL`. Comprueba que las pruebas específicas de bloqueo y migración PostgreSQL se ejecutan sin skip. En ambos jobs `RUN_INTEGRATION_TESTS=false`; los smoke tests de staging quedan excluidos. No utilices estas variables con una base real ni con datos de trabajadores.

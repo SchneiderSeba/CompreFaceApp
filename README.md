@@ -237,6 +237,8 @@ El dashboard permite consultar vistas de día, semana, mes y rango personalizado
 - `npm test` ejecuta la suite Node integrada.
 - `cd FrontEnd/faceApp && npm run lint` valida el frontend.
 - `cd FrontEnd/faceApp && npm run build` ejecuta type-check y build de producción.
+- `cd FrontEnd/faceApp && npm run test:browser` comprueba la interfaz con Chromium y respuestas de API sintéticas.
+- El workflow [Quality](.github/workflows/quality.yml) usa Node 22 en cada pull request y push a main, con tres jobs independientes: pruebas backend SQLite, backend PostgreSQL 17 con cuatro bases desechables separadas (API, asistencia, migraciones y sesiones), y frontend (lint, build, Playwright). Las pruebas de migración y concurrencia exclusivas de PostgreSQL no pueden omitirse en ese job. No necesita secretos, datos biométricos ni conexión a Railway; el smoke de integración sigue desactivado.
 - **GET `/api/admin/dashboard`** - Devuelve totales, actividad diaria, actividad por empleado y últimos check-ins (solo admin).
 
 ### Rutas de la interfaz

@@ -1,0 +1,115 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Staging/production smoke is opt-in and must never run in routine CI.
+  RUN_INTEGRATION_TESTS: 'false'
+  INTEGRATION_BACKEND_URL: ''
+  DATABASE_URL: ''
+
+jobs:
+  backend-sqlite:
+    name: Backend / SQLite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_TEST_API_DATABASE_URL: ''
+      ATTENDANCE_TEST_DATABASE_URL: ''
+      CF_TEST_MIGRATION_DATABASE_URL: ''
+      FACEAPP_SESSION_TEST_DATABASE_URL: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  backend-postgres:
+    name: Backend / PostgreSQL 17
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: faceci
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U faceci -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CF_TEST_API_DATABASE_URL: postgresql://faceci:local-ci-only@127.0.0.1:5432/faceapp_api
+      ATTENDANCE_TEST_DATABASE_URL: postgresql://faceci:local-ci-only@127.0.0.1:5432/faceapp_attendance
+      CF_TEST_MIGRATION_DATABASE_URL: postgresql://faceci:local-ci-only@127.0.0.1:5432/faceapp_migration
+      FACEAPP_SESSION_TEST_DATABASE_URL: postgresql://faceci:local-ci-only@127.0.0.1:5432/faceapp_sessions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Create four separate empty test databases
+        run: |
+          for database in faceapp_api faceapp_attendance faceapp_migration faceapp_sessions; do
+            docker exec "${{ job.services.postgres.id }}" createdb -U faceci "$database"
+          done
+      - run: npm ci
+      - name: Run real PostgreSQL integration and migrations
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test | tee postgres-tests.tap
+          # Refuse a green run if the PostgreSQL-only concurrency/migration tests were skipped.
+          grep -E '^ok [0-9]+ - row lock waits for a concurrent deactivation and rechecks the predicate$' postgres-tests.tap
+          grep -E '^ok [0-9]+ - PostgreSQL serializes runners and makes a one-time reconciled SQLite import$' postgres-tests.tap
+
+  frontend:
+    name: Frontend / Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: FrontEnd/faceApp
+    env:
+      VITE_API_URL: ''
+      VITE_API_SAME_ORIGIN: 'false'
+      VITE_UI_PARTICLES: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: FrontEnd/faceApp/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
