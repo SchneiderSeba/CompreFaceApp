@@ -110,7 +110,7 @@ app.get('/csrf-token', issueCsrfToken);
 
 async function requireKiosk(req, _res, next) {
   const terminal = await kioskStore.get(kioskToken(req));
-  if (!terminal) return next(new AppError('KIOSK_REQUIRED', 'La terminal no está vinculada o fue revocada.', 401));
+  if (!terminal) return next(new AppError('KIOSK_REQUIRED', 'La terminal no está vinculada, venció o fue revocada.', 401));
   req.kiosk = terminal;
   next();
 }
@@ -137,6 +137,16 @@ app.post('/admin/kiosks', requireAdmin, jsonOnly, smallJson, async (req, res) =>
     return res.status(400).json({ code: 'INVALID_LABEL', error: 'Ingresá un nombre de terminal de hasta 80 caracteres.' });
   }
   res.status(201).json(await kioskStore.create(label, req.user.id));
+});
+app.post('/admin/kiosks/:id/reissue', requireAdmin, jsonOnly, smallJson, async (req, res) => {
+  if (!validKioskId.test(req.params.id)) {
+    return res.status(404).json({ code: 'KIOSK_NOT_FOUND', error: 'Terminal no encontrada.' });
+  }
+  const pairing = await kioskStore.reissue(req.params.id);
+  if (!pairing) return res.status(409).json({
+    code: 'KIOSK_REISSUE_UNAVAILABLE', error: 'La terminal no existe, tiene una sesión activa o fue revocada.'
+  });
+  res.status(201).json(pairing);
 });
 app.delete('/admin/kiosks/:id', requireAdmin, async (req, res) => {
   if (!validKioskId.test(req.params.id) || !await kioskStore.revoke(req.params.id)) {

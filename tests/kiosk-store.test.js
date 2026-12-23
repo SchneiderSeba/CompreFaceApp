@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { createKioskStore, SESSION_MAX_MS } from '../src/kiosk-store.js';
+
+test('terminal lifecycle follows authoritative time, supports safe reissue and never lists secrets', async t => {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  let time = Date.parse('2026-01-01T10:00:00Z');
+  const kiosk = await createKioskStore(database, false, () => time);
+  const created = await kiosk.create('Synthetic tablet', 1);
+  const get = async () => (await kiosk.list()).find(row => row.id === created.id);
+  const pending = await get();
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.pairingExpiresAt, created.expiresAt);
+  assert.equal(pending.sessionExpiresAt, null);
+  assert.deepEqual(Object.keys(pending).sort(), ['createdAt','id','label','lastUsedAt','pairingExpiresAt','revokedAt','sessionExpiresAt','status']);
+  time = Date.parse(created.expiresAt) - 1;
+  assert.equal((await get()).status, 'pending');
+  time += 1;
+  assert.equal((await get()).status, 'expired');
+  assert.equal(await kiosk.pair(created.pairingCode), null);
+
+  const firstReplacement = await kiosk.reissue(created.id);
+  assert.equal(firstReplacement.id, created.id);
+  assert.equal((await get()).status, 'pending');
+  const secondReplacement = await kiosk.reissue(created.id);
+  assert.equal(await kiosk.pair(firstReplacement.pairingCode), null);
+  const paired = await kiosk.pair(secondReplacement.pairingCode);
+  assert.ok(paired.token);
+  const bound = await get();
+  assert.equal(bound.status, 'bound');
+  assert.equal(bound.pairingExpiresAt, null);
+  assert.equal(bound.sessionExpiresAt, new Date(time + SESSION_MAX_MS).toISOString());
+  assert.equal(await kiosk.reissue(created.id), null, 'active session cannot be replaced');
+  assert.ok(await kiosk.get(paired.token));
+  assert.equal(await kiosk.pair(secondReplacement.pairingCode), null);
+
+  time += SESSION_MAX_MS - 1;
+  assert.equal((await get()).status, 'bound');
+  time += 1;
+  assert.equal((await get()).status, 'expired');
+  assert.ok((await get()).lastUsedAt, 'last use persists after expiry');
+  assert.equal(await kiosk.get(paired.token), null);
+  const afterExpiry = await kiosk.reissue(created.id);
+  assert.equal((await get()).status, 'pending');
+  await kiosk.unpair(paired.token);
+  assert.equal((await get()).status, 'pending', 'old session cannot revoke a replacement');
+  assert.ok(await kiosk.pair(afterExpiry.pairingCode));
+  assert.ok(await kiosk.revoke(created.id));
+  const revoked = await get();
+  assert.equal(revoked.status, 'revoked');
+  assert.equal(revoked.sessionExpiresAt, null);
+  assert.equal(revoked.pairingExpiresAt, null);
+  assert.equal(await kiosk.reissue(created.id), null);
+});

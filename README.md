@@ -211,7 +211,7 @@ La clave del motor permanece en el backend. El servicio y su base deben quedar e
   - Response: Detalles del rostro agregado con `image_id`
   
 - **POST `/recognize-face`** (alias `/recognize`) - Solo kiosco activo. Exige `Idempotency-Key` de 16–128 caracteres; una aceptación devuelve únicamente `status`, `firstName`, `occurredAt` y `eventRef`. Un resultado incierto no se guarda.
-- **GET/POST/DELETE `/admin/kiosks`** - Listado y creación; el borrado en `/admin/kiosks/:id` revoca la terminal. **GET/DELETE `/kiosk/session`** consulta o cierra la sesión del dispositivo; **POST `/kiosk/pair`** canjea el código.
+- **GET/POST/DELETE `/admin/kiosks`** - Listado y creación; el borrado en `/admin/kiosks/:id` revoca permanentemente la terminal. El GET incluye `status` calculado en el servidor (`pending`, `bound`, `expired`, `revoked`) y vencimientos no secretos. **POST `/admin/kiosks/:id/reissue`** renueva el código de una terminal pendiente o vencida sin borrar su último uso; invalida códigos anteriores y no permite reemplazar una sesión activa ni rehabilitar una terminal revocada. **GET/DELETE `/kiosk/session`** consulta o cierra la sesión del dispositivo; **POST `/kiosk/pair`** canjea el código.
 - **POST `/admin/checkins/manual`** - Marcación no biométrica de un empleado activo, con motivo obligatorio y auditoría.
 - **PATCH `/api/employees/:id`** - Edita el nombre y legajo de un empleado (solo admin).
 - **PATCH `/api/employees/:id/status`** - Desactiva o reactiva un empleado sin borrar su historial.

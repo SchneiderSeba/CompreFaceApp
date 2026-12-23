@@ -52,7 +52,7 @@ paths:
       summary: Listar terminales sin códigos ni tokens
       security: [{ cookieAuth: [] }]
       responses:
-        '200': { description: Terminales y fechas administrativas }
+        '200': { description: Terminales y fechas administrativas; status pending/bound/expired/revoked y pairingExpiresAt/sessionExpiresAt; sin secretos }
     post:
       summary: Crear terminal y emitir código de un solo uso, válido diez minutos
       security: [{ cookieAuth: [], csrf: [] }]
@@ -76,6 +76,16 @@ paths:
       responses:
         '204': { description: Terminal revocada }
         '404': { description: Terminal inexistente }
+  /admin/kiosks/{id}/reissue:
+    post:
+      summary: Renovar el código de una terminal pendiente o vencida e invalidar el anterior
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      security: [{ cookieAuth: [], csrf: [] }]
+      responses:
+        '201': { description: id, label, pairingCode y expiresAt }
+        '404': { description: ID inválido }
+        '409': { description: Terminal inexistente, vinculada o revocada }
   /kiosk/pair:
     post:
       summary: Canjear código y crear sesión independiente de kiosco
