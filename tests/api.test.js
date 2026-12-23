@@ -320,6 +320,45 @@ test('rejects admin writes unless the origin and CSRF cookie/header agree', asyn
   }
 });
 
+test('admin kiosk status and replacement are authenticated, and never replace an active or revoked session', async () => {
+  const created = await fetch(`${baseUrl}/admin/kiosks`, {
+    method: 'POST', headers: write(adminCookie), body: JSON.stringify({ label: 'Synthetic replacement' })
+  });
+  assert.equal(created.status, 201);
+  const terminal = await created.json();
+  const url = `${baseUrl}/admin/kiosks/${terminal.id}/reissue`;
+  const list = async () => {
+    const response = await fetch(`${baseUrl}/admin/kiosks`, { headers: { cookie: adminCookie } });
+    assert.equal(response.status, 200);
+    return (await response.json()).find(kiosk => kiosk.id === terminal.id);
+  };
+  const pending = await list();
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.pairingExpiresAt, terminal.expiresAt);
+  assert.equal((await fetch(url, { method: 'POST', headers: write(), body: '{}' })).status, 401);
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...json, cookie: adminCookie, origin }, body: '{}' })).status, 403);
+  const reissue = () => fetch(url, { method: 'POST', headers: write(adminCookie), body: '{}' });
+  const result = await reissue();
+  assert.equal(result.status, 201);
+  const replacement = await result.json();
+  assert.equal(replacement.id, terminal.id);
+  const pair = code => fetch(`${baseUrl}/kiosk/pair`, { method: 'POST', headers: write(), body: JSON.stringify({ code }) });
+  assert.equal((await pair(terminal.pairingCode)).status, 400);
+  const paired = await pair(replacement.pairingCode);
+  assert.equal(paired.status, 200);
+  const bound = await list();
+  assert.equal(bound.status, 'bound');
+  assert.ok(bound.sessionExpiresAt);
+  assert.equal(Object.keys(bound).some(key => /digest|code|token/i.test(key)), false);
+  assert.equal((await reissue()).status, 409);
+  const cookie = paired.headers.get('set-cookie').split(';')[0];
+  assert.equal((await fetch(`${baseUrl}/kiosk/session`, { headers: { cookie } })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/admin/kiosks/${terminal.id}`, { method: 'DELETE', headers: write(adminCookie) })).status, 204);
+  assert.equal((await list()).status, 'revoked');
+  assert.equal((await reissue()).status, 409);
+  assert.equal((await fetch(`${baseUrl}/kiosk/session`, { headers: { cookie } })).status, 401);
+});
+
 test('pairing is single-use, capture decisions are private, and revocation blocks the terminal', async () => {
   const backend = await import('../database-provider.js');
   const who = await backend.createEmployee({ displayName: 'Prueba Integración', employeeCode: 'TEST-FACE',

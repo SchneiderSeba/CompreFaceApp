@@ -34,10 +34,17 @@ export async function createKioskStore(database, postgres, now = Date.now) {
   } else database.exec(createTable);
 
   const iso = timestamp => new Date(timestamp).toISOString();
-  const serialize = row => ({
-    id: row.id, label: row.label, createdAt: row.created_at, revokedAt: row.revoked_at,
-    lastUsedAt: row.last_used_at
-  });
+  const serialize = (row, time) => {
+    const status = row.revoked_at ? 'revoked'
+      : row.has_session && Date.parse(row.session_expires_at) > time ? 'bound'
+      : row.has_pairing && Date.parse(row.pairing_expires_at) > time ? 'pending'
+      : 'expired';
+    return {
+      id: row.id, label: row.label, createdAt: row.created_at, revokedAt: row.revoked_at,
+      lastUsedAt: row.last_used_at, status,
+      pairingExpiresAt: row.pairing_expires_at, sessionExpiresAt: row.session_expires_at
+    };
+  };
 
   return {
     async create(label, actorUserId) {
@@ -50,7 +57,25 @@ export async function createKioskStore(database, postgres, now = Date.now) {
       return { id, label, pairingCode: code, expiresAt };
     },
     async list() {
-      return (await query('SELECT id,label,created_at,revoked_at,last_used_at FROM kiosk_terminals ORDER BY created_at DESC,id DESC')).map(serialize);
+      const rows = await query(`SELECT id,label,created_at,revoked_at,last_used_at,pairing_expires_at,session_expires_at,
+        pairing_digest IS NOT NULL AS has_pairing, session_digest IS NOT NULL AS has_session
+        FROM kiosk_terminals ORDER BY created_at DESC,id DESC`);
+      const time = now();
+      return rows.map(row => serialize(row, time));
+    },
+    async reissue(id) {
+      const code = randomBytes(12).toString('hex');
+      const time = now();
+      const expiresAt = iso(time + PAIRING_MAX_MS);
+      // The row lock/atomic UPDATE ensures a concurrent pairing cannot be replaced.
+      // Revoked terminals are permanent; only non-active terminals may issue a new code.
+      const [row] = await query(`UPDATE kiosk_terminals SET pairing_digest=$1,pairing_expires_at=$2,
+        session_digest=NULL,session_expires_at=NULL
+        WHERE id=$3 AND revoked_at IS NULL
+          AND (session_digest IS NULL OR session_expires_at IS NULL OR session_expires_at<=$4)
+        RETURNING id,label`, digest(code), expiresAt, id, iso(time));
+      if (row) return { id: row.id, label: row.label, pairingCode: code, expiresAt };
+      return null;
     },
     async pair(code) {
       if (typeof code !== 'string' || !pairingCode.test(code)) return null;

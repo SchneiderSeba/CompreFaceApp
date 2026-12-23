@@ -79,6 +79,8 @@ export default defineConfig([
 
 La cámara solo se habilita con una terminal vinculada. El código se genera en Administración → Terminales y no se guarda en el cliente. La sesión de kiosco usa su propia cookie HttpOnly; no da acceso al panel.
 
+En Administración → Terminales, el estado proviene del servidor: código pendiente (10 minutos), sesión vinculada (31 días), vencida o revocada. Se muestran las fechas de vencimiento y el último uso por separado. La lista se actualiza al volver a la pestaña, cada 30 segundos si es visible y mediante «Actualizar estados»; un fallo indica que se muestran datos de la última consulta confirmada. «Renovar código» requiere confirmación, invalida el código anterior y solo se ofrece para terminales pendientes o vencidas. La revocación es definitiva para esa identidad; una tablet revocada necesita una terminal nueva. El código temporal se oculta al canjearse, vencer o abandonar la pestaña.
+
 La bienvenida contiene únicamente la confirmación mínima en memoria y vence a los siete segundos. Volver, recargar, iniciar otra captura o cerrar sesión no permite recuperar la bienvenida anterior. La interfaz nunca recibe puntuaciones ni la ficha del empleado desde el kiosco. Un supervisor puede realizar una marcación manual sin foto desde el panel.
 
 ### Railway con un mismo origen para panel, terminal y API
