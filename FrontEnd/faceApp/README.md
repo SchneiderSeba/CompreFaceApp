@@ -144,3 +144,7 @@ para la marcación manual mientras estén activas.
 Desde este módulo: `npm ci`, `npx playwright install chromium` y
 `npm run test:browser`. Se abre el panel real con respuestas sintéticas; no
 hace falta iniciar el backend ni usar cuentas o datos reales.
+
+
+## Validación automatizada
+En pull requests y pushes a main, el job Frontend / Chromium de GitHub Actions instala las dependencias con Node 22 y `npm ci`, ejecuta `npm run lint`, `npm run build` y `npm run test:browser`. Playwright levanta el frontend local en loopback con partículas desactivadas y respuestas sintéticas; no usa la API de producción ni fotografías reales. Para repetirlo localmente: `npx playwright install chromium` y los mismos comandos.
