@@ -10,6 +10,9 @@ interface WebCaptureV2Props {
   onUnauthorized: () => void;
   onRecognized: (recognition: RecognitionResponse) => void;
 }
+const TERMINAL_POLL_MS = 10_000;
+const TERMINAL_CHECK_TIMEOUT_MS = 5_000;
+type TerminalStatus = 'checking' | 'paired' | 'unpaired' | 'unavailable' | 'disconnect_failed';
 type Attempt = { image: string; key: string; expiresAt: number; enrollment?: { name: string; employeeCode: string } };
 const genericRefusal = 'No se pudo confirmar el ingreso. Vuelve a intentar o pide asistencia a un supervisor.';
 
@@ -19,7 +22,13 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
   const retryTimer = useRef<number | null>(null);
   const request = useRef<AbortController | null>(null);
   const leavingForWelcome = useRef(false);
-  const [terminal, setTerminal] = useState<'checking' | 'paired' | 'unpaired' | 'unavailable'>('checking');
+  const terminalCheck = useRef<{ controller: AbortController; result: Promise<boolean> } | null>(null);
+  const terminalStatus = useRef<TerminalStatus>('checking');
+  const mutatingPairing = useRef(false);
+  const mounted = useRef(false);
+  const captureCheck = useRef(false);
+  const [validatingCapture, setValidatingCapture] = useState(false);
+  const [terminal, setTerminal] = useState<TerminalStatus>('checking');
   const [pairingCode, setPairingCode] = useState('');
   const [pairingBusy, setPairingBusy] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -42,43 +51,106 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
     setCanRetry(false);
   }, []);
 
-  const refreshTerminal = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const { data } = await api.get<{ active: boolean }>('/kiosk/session', { signal });
-      if (!signal?.aborted) setTerminal(data.active ? 'paired' : 'unpaired');
-    } catch (error) {
-      if (!signal?.aborted) setTerminal(isApiError(error) && error.response?.status === 401 ? 'unpaired' : 'unavailable');
-    }
+  const cancelTerminalCheck = useCallback(() => {
+    terminalCheck.current?.controller.abort();
+    terminalCheck.current = null;
   }, []);
 
+  const setTerminalStatus = useCallback((status: TerminalStatus) => {
+    const previous = terminalStatus.current;
+    terminalStatus.current = status;
+    setTerminal(status);
+    if (status !== 'paired') {
+      request.current?.abort();
+      dropAttempt();
+      setCameraReady(false);
+      if (previous !== status) setMessage(null);
+    }
+  }, [dropAttempt]);
+
+  const refreshTerminal = useCallback((): Promise<boolean> => {
+    if (!mounted.current || document.visibilityState !== 'visible' || !navigator.onLine || terminalStatus.current === 'disconnect_failed') return Promise.resolve(false);
+    if (terminalCheck.current) return terminalCheck.current.result;
+    const controller = new AbortController();
+    const result = (async () => {
+      try {
+        const { data } = await api.get<{ active: boolean }>('/kiosk/session', {
+          signal: controller.signal, timeout: TERMINAL_CHECK_TIMEOUT_MS,
+        });
+        if (controller.signal.aborted || !mounted.current || document.visibilityState !== 'visible' || !navigator.onLine) return false;
+        const status = data.active === true ? 'paired' : data.active === false ? 'unpaired' : 'unavailable';
+        setTerminalStatus(status);
+        return status === 'paired';
+      } catch (error) {
+        if (!controller.signal.aborted && mounted.current) {
+          setTerminalStatus(isApiError(error) && error.response?.status === 401 ? 'unpaired' : 'unavailable');
+        }
+        return false;
+      } finally {
+        if (terminalCheck.current?.controller === controller) terminalCheck.current = null;
+      }
+    })();
+    terminalCheck.current = { controller, result };
+    return result;
+  }, [setTerminalStatus]);
+
   useEffect(() => {
-    const state = new AbortController();
-    void refreshTerminal(state.signal);
-    const hide = () => {
+    mounted.current = true;
+    const revalidate = () => {
+      if (!enrolling && !mutatingPairing.current && !leavingForWelcome.current && terminalStatus.current !== 'disconnect_failed' && document.visibilityState === 'visible') {
+        if (!navigator.onLine) setTerminalStatus('unavailable');
+        else void refreshTerminal();
+      }
+    };
+    const visibilityChanged = () => {
       const visible = document.visibilityState === 'visible';
       setForeground(visible);
-      setCameraReady(false);
       if (!visible) {
+        cancelTerminalCheck();
         request.current?.abort();
         dropAttempt();
+        setCameraReady(false);
+        if (!enrolling && terminalStatus.current !== 'disconnect_failed') setTerminalStatus('checking');
         setName('');
         setEmployeeCode('');
         setPairingCode('');
         setMessage(null);
-      } else void refreshTerminal(state.signal);
+      } else revalidate();
     };
-    document.addEventListener('visibilitychange', hide);
+    const offline = () => {
+      if (!enrolling && terminalStatus.current !== 'disconnect_failed') {
+        cancelTerminalCheck();
+        setTerminalStatus('unavailable');
+      }
+    };
+    revalidate();
+    const poll = window.setInterval(() => {
+      // Unpaired terminals need a new code, not continuous polling.
+      if (terminalStatus.current !== 'unpaired') revalidate();
+    }, TERMINAL_POLL_MS);
+    document.addEventListener('visibilitychange', visibilityChanged);
+    window.addEventListener('focus', revalidate);
+    window.addEventListener('online', revalidate);
+    window.addEventListener('offline', offline);
     return () => {
-      document.removeEventListener('visibilitychange', hide);
-      state.abort();
+      mounted.current = false;
+      window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      window.removeEventListener('focus', revalidate);
+      window.removeEventListener('online', revalidate);
+      window.removeEventListener('offline', offline);
+      cancelTerminalCheck();
       request.current?.abort();
       pendingRef.current = null;
       if (retryTimer.current != null) clearTimeout(retryTimer.current);
     };
-  }, [dropAttempt, refreshTerminal]);
+  }, [cancelTerminalCheck, dropAttempt, enrolling, refreshTerminal, setTerminalStatus]);
 
   const pair = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (mutatingPairing.current) return;
+    mutatingPairing.current = true;
+    cancelTerminalCheck();
     setPairingBusy(true);
     setMessage(null);
     try {
@@ -89,20 +161,28 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
     } finally {
       setPairingCode('');
       setPairingBusy(false);
+      mutatingPairing.current = false;
     }
   };
 
   const disconnect = async () => {
-    dropAttempt();
+    if (mutatingPairing.current) return;
+    mutatingPairing.current = true;
+    cancelTerminalCheck();
+    setTerminalStatus('checking');
     setPairingBusy(true);
-    setMessage(null);
     try {
       await api.delete('/kiosk/session');
-      setTerminal('unpaired');
-      setCameraReady(false);
+      setTerminalStatus('unpaired');
     } catch {
+      // The visitor deliberately requested disconnection. Never reopen the camera
+      // automatically merely because the old cookie still validates.
+      setTerminalStatus('disconnect_failed');
       setMessage('No se pudo confirmar la desconexión. Reintenta o pide al administrador que revoque esta terminal.');
-    } finally { setPairingBusy(false); }
+    } finally {
+      setPairingBusy(false);
+      mutatingPairing.current = false;
+    }
   };
 
   const recognize = async (attempt: Attempt) => {
@@ -126,9 +206,8 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
     } catch (error) {
       if (op.signal.aborted) return;
       if (isApiError(error) && error.response?.status === 401) {
-        dropAttempt();
-        setTerminal('unpaired');
-        setCameraReady(false);
+        cancelTerminalCheck();
+        setTerminalStatus('unpaired');
         setMessage('La terminal ya no está habilitada.');
       } else if (Date.now() < attempt.expiresAt && isApiError(error) && (!error.response || error.response.status >= 500)) {
         // Keep only this in-memory capture briefly: same photo and key on network retry.
@@ -176,33 +255,58 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
     }
   };
 
-  const capture = async () => {
-    if (!cameraAllowed || !cameraReady || request.current || leavingForWelcome.current) return;
-    dropAttempt();
-    setMessage(null);
-    const image = webcamRef.current?.getScreenshot();
-    if (!image) {
-      setMessage('No se pudo capturar una imagen. Revisa la cámara.');
-      return;
+  const verifyBeforeCapture = async (action: () => void | Promise<void>) => {
+    if (captureCheck.current || request.current || leavingForWelcome.current ||
+      mutatingPairing.current || document.visibilityState !== 'visible') return;
+    captureCheck.current = true;
+    setValidatingCapture(true);
+    try {
+      // The server is authoritative on every capture/retry, not the last UI state.
+      if (!enrolling && (!await refreshTerminal() || terminalStatus.current !== 'paired' ||
+        document.visibilityState !== 'visible' || !navigator.onLine)) return;
+      await action();
+    } finally {
+      captureCheck.current = false;
+      setValidatingCapture(false);
     }
-    const attempt = { image, key: crypto.randomUUID(), expiresAt: Date.now() + 30_000 };
-    if (!enrolling) return recognize(attempt);
-    return sendEnrollment({ ...attempt, enrollment: { name: name.trim(), employeeCode: employeeCode.trim() } });
   };
+
+  const capture = async () => {
+    if (!cameraAllowed || !cameraReady) return;
+    await verifyBeforeCapture(async () => {
+      dropAttempt();
+      setMessage(null);
+      const image = webcamRef.current?.getScreenshot();
+      if (!image) {
+        setMessage('No se pudo capturar una imagen. Revisa la cámara.');
+        return;
+      }
+      const attempt = { image, key: crypto.randomUUID(), expiresAt: Date.now() + 30_000 };
+      if (!enrolling) return recognize(attempt);
+      return sendEnrollment({ ...attempt, enrollment: { name: name.trim(), employeeCode: employeeCode.trim() } });
+    });
+  };
+  const retry = () => verifyBeforeCapture(() => {
+    const attempt = pendingRef.current;
+    if (attempt) return enrolling ? sendEnrollment(attempt) : recognize(attempt);
+  });
 
   return (
     <div className="webcam-container">
       {canManagePeople && <div className="mode-selector">
-        <label><input type="radio" name="captureMode" checked={!enrolling} disabled={loading}
-          onChange={() => { dropAttempt(); setMessage(null); setName(''); setEmployeeCode(''); setCaptureMode('recognize'); }} /> Fichaje</label>
-        <label><input type="radio" name="captureMode" checked={enrolling} disabled={loading}
-          onChange={() => { dropAttempt(); setMessage(null); setCaptureMode('new'); }} /> Alta con cámara</label>
+        <label><input type="radio" name="captureMode" checked={!enrolling} disabled={loading || validatingCapture || pairingBusy}
+          onChange={() => { cancelTerminalCheck(); if (terminalStatus.current !== 'disconnect_failed') setTerminalStatus('checking'); setName(''); setEmployeeCode(''); setCaptureMode('recognize'); }} /> Fichaje</label>
+        <label><input type="radio" name="captureMode" checked={enrolling} disabled={loading || validatingCapture || pairingBusy}
+          onChange={() => { cancelTerminalCheck(); dropAttempt(); setMessage(null); setCaptureMode('new'); }} /> Alta con cámara</label>
       </div>}
       {!foreground ? <p>Vuelve a esta pestaña para usar la terminal.</p> : !cameraAllowed ? (
         <section className="login-panel">
           <h2>Terminal de asistencia</h2>
-          {terminal === 'checking' ? <p>Verificando terminal…</p> : terminal === 'unavailable' ? (
-            <button type="button" className="secondary-action" onClick={() => void refreshTerminal()}>Reintentar conexión</button>
+          {terminal === 'checking' ? <p>Verificando terminal…</p> : terminal === 'disconnect_failed' ? (
+            <button type="button" className="secondary-action" disabled={pairingBusy}
+              onClick={() => void disconnect()}>Reintentar desvinculación</button>
+          ) : terminal === 'unavailable' ? (
+            <button type="button" className="secondary-action" disabled={pairingBusy} onClick={() => void refreshTerminal()}>Reintentar conexión</button>
           ) : (
             <form onSubmit={pair}>
               <p>Pide a un administrador un código de vinculación. Los empleados no necesitan contraseña para fichar.</p>
@@ -230,15 +334,15 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
             ) : <p className="mode-description">Fichaje con supervisión. Si no puedes usar la cámara, pide un registro manual al supervisor.</p>}
             {canRetry ? (
               <>
-                <button type="button" className="capture-button" disabled={loading}
-                  onClick={() => { const attempt = pendingRef.current; if (attempt) void (enrolling ? sendEnrollment(attempt) : recognize(attempt)); }}>Reintentar el mismo envío</button>
+                <button type="button" className="capture-button" disabled={loading || validatingCapture}
+                  onClick={() => void retry()}>Reintentar el mismo envío</button>
                 <button type="button" className="secondary-action"
                   onClick={() => { dropAttempt(); setMessage(null); }}>Descartar captura</button>
               </>
             ) : (
               <button type="button" className="capture-button" onClick={() => void capture()}
-                disabled={!cameraReady || loading || pairingBusy || (enrolling && (!name.trim() || !employeeCode.trim()))}>
-                {loading ? 'Procesando…' : enrolling ? 'Registrar rostro' : 'Registrar ingreso'}
+                disabled={!cameraReady || loading || validatingCapture || pairingBusy || (enrolling && (!name.trim() || !employeeCode.trim()))}>
+                {loading ? 'Procesando…' : validatingCapture ? 'Verificando terminal…' : enrolling ? 'Registrar rostro' : 'Registrar ingreso'}
               </button>
             )}
             {cameraError && <>
@@ -246,7 +350,7 @@ export function WebCaptureV2({ canManagePeople, onUnauthorized, onRecognized }: 
               <button type="button" className="retry-camera-button"
                 onClick={() => { setCameraReady(false); setCameraError(null); setCameraKey((key) => key + 1); }}>Reintentar cámara</button>
             </>}
-            {!enrolling && <button type="button" className="secondary-action" disabled={pairingBusy || loading}
+            {!enrolling && <button type="button" className="secondary-action" disabled={pairingBusy || loading || validatingCapture}
               onClick={() => void disconnect()}>Desvincular esta terminal</button>}
           </div>
         </>
