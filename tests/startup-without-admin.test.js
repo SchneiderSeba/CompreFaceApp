@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test';
 let server;
 let baseUrl;
 let closeDatabase;
+let databaseClosed = false;
 
 before(async () => {
   process.env.DATABASE_PATH = ':memory:';
@@ -27,7 +28,7 @@ after(async () => {
   await new Promise((resolve, reject) => {
     server.close((error) => error ? reject(error) : resolve());
   });
-  await closeDatabase();
+  if (!databaseClosed) await closeDatabase();
 });
 
 test('backend remains live without optional production credentials', async () => {
@@ -62,4 +63,25 @@ test('production refuses to start without configured PostgreSQL even with a SQLi
   await assert.rejects(promisify(execFile)(process.execPath,['--input-type=module','-e',"await import('./database-provider.js')"],{
     env:{...process.env,NODE_ENV:'production',DATABASE_URL:'',DATABASE_PATH:':memory:'}
   }),error=>error.code===1 && /DATABASE_URL es obligatoria en producción/.test(error.stderr));
+});
+
+test('readiness rejects unconfigured admin and missing engine is only a recognition failure', async () => {
+  const ready = await fetch(baseUrl + '/api/health/ready');
+  assert.equal(ready.status, 503);
+  assert.deepEqual((await ready.json()).services, { backend: 'ok', database: 'sqlite', admin: 'not_configured' });
+  const recognition = await fetch(baseUrl + '/api/health/recognition');
+  assert.equal(recognition.status, 503);
+  assert.deepEqual((await recognition.json()).services, { compreface: 'not_configured' });
+});
+
+test('database failure is readiness 503 (not a generic 500) while process still responds', async () => {
+  await closeDatabase();
+  databaseClosed = true;
+  const ready = await fetch(baseUrl + '/api/health/ready');
+  assert.equal(ready.status, 503);
+  assert.equal((await ready.json()).services.database, 'unavailable');
+  const full = await fetch(baseUrl + '/api/health');
+  assert.equal(full.status, 503);
+  assert.equal((await full.json()).services.database, 'unavailable');
+  assert.equal((await fetch(baseUrl + '/api/health/live')).status, 200);
 });

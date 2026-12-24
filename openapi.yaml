@@ -14,7 +14,24 @@ paths:
       summary: Estado de backend, base y motor, sin detalles de la galería
       responses:
         '200': { description: Estado de los servicios }
-        '503': { description: Base o motor no disponible }
+        '503': { description: Base o motor no disponible, o administración no configurada }
+  /api/health/live:
+    get:
+      summary: Liveness del proceso HTTP, independiente de sus dependencias
+      responses:
+        '200': { description: El proceso responde }
+  /api/health/ready:
+    get:
+      summary: Readiness del backend (BD y administración), sin consultar el motor facial
+      responses:
+        '200': { description: BD accesible y administración habilitada }
+        '503': { description: BD no disponible o administración deshabilitada }
+  /api/health/recognition:
+    get:
+      summary: Monitorización independiente del motor facial, sin información de la galería
+      responses:
+        '200': { description: El motor responde }
+        '503': { description: Motor no disponible o no configurado }
   /api/auth/login:
     post:
       summary: Abrir sesión administrativa

@@ -408,7 +408,18 @@ Railway no lee el archivo `.env` local. Configura estas variables en el servicio
 
 Para conservar usuarios y sesiones entre despliegues, monta un volumen de Railway. La aplicación usa automáticamente `RAILWAY_VOLUME_MOUNT_PATH`; también se puede definir `DATABASE_PATH` de forma explícita, por ejemplo `/data/faceapp.sqlite`.
 
-Si faltan las credenciales administrativas o la clave de CompreFace, el proceso permanece activo y la funcionalidad afectada responde con `503`. El endpoint `/api/health/live` comprueba únicamente que el backend esté funcionando; `/api/health` informa además el estado de CompreFace y del administrador.
+Si faltan credenciales administrativas válidas o la clave de CompreFace, el proceso puede mantenerse activo y la funcionalidad afectada responde con `503`.
+
+El backend separa las comprobaciones (sin autenticación, sin datos personales ni secretos y sin caché):
+
+| Ruta | HTTP 200 | HTTP 503 |
+| --- | --- | --- |
+| `/api/health/live` | El proceso Express responde | No se usa para evaluar dependencias |
+| `/api/health/ready` | BD accesible y administrador configurado y habilitado | La BD no responde o la administración está deshabilitada |
+| `/api/health/recognition` | El motor facial autenticado responde | Motor no configurado o no disponible |
+| `/api/health` | Los tres componentes responden y la administración está habilitada | Al menos una dependencia está degradada |
+
+Railway utiliza `/api/health/ready` en el healthcheck de despliegue definido en `railway.toml`, con timeout de 60 segundos. Antes de cambiar el healthcheck, verificar que el backend de ensayo devuelve 200 en readiness después de inicializar esquema y administrador. El timeout acotado de la consulta PostgreSQL evita que una verificación de BD quede esperando indefinidamente. El motor facial **no** es requisito de readiness: si falla, el panel y el fichaje manual pueden seguir funcionando, y la degradación aparece en `/api/health/recognition` y `/api/health`. Usar esas rutas para monitorización independiente; no configurar el estado global o la galería como healthcheck de despliegue. Si el proveedor impone un override en el panel de Railway, verificar que coincide con la ruta versionada. Un fallo de readiness debe bloquear el nuevo despliegue, no convertir una caída aislada del motor facial en una caída de la administración.
 
 El frontend usa el mismo origen por defecto (Vite reenvía al backend local en desarrollo). Si se sirve desde otro host, configurar `VITE_API_URL` en la compilación, por ejemplo en `FrontEnd/faceApp/.env`:
 
