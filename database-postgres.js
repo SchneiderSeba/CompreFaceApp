@@ -468,7 +468,7 @@ export const attendanceReports = createReportStore(async work => {
 },'postgres');
 
 export async function checkDatabaseConnection() {
-  await database.query('SELECT 1');
+  await database.query({ text: 'SELECT 1', query_timeout: 5_000 });
   return databaseDriver;
 }
 

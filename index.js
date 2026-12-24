@@ -13,7 +13,6 @@ import {
 } from './faceRecognice.js';
 import { cleanTempFolder } from './cleanTempImg.js';
 import {
-  adminConfiguration,
   checkDatabaseConnection,
   createEmployeeWithIdempotency,
   createSession,
@@ -387,34 +386,65 @@ app.post(['/recognize', '/recognize-face'], quota(ipCaptures, requestKey), requi
     }
   });
 
+// Keep process liveness, core readiness and the external facial engine independent.
+// A transient CompreFace outage must not prevent supervisors from using manual attendance.
+async function databaseHealth(req) {
+  try {
+    await checkDatabaseConnection();
+    return databaseDriver;
+  } catch {
+    logRequestFailure(req, 'DATABASE_HEALTH_FAILED');
+    return 'unavailable';
+  }
+}
+
+async function recognitionHealth(req) {
+  try {
+    await checkRecognitionService();
+    return 'ok';
+  } catch {
+    logRequestFailure(req, 'RECOGNITION_HEALTH_FAILED');
+    return recognitionConfiguration.configured ? 'unavailable' : 'not_configured';
+  }
+}
+
+function adminHealth() {
+  return isAdminEnabled() ? 'ok' : 'not_configured';
+}
+
 app.get('/api/health', async (req, res) => {
-  const [recognitionResult, databaseResult] = await Promise.allSettled([
-    checkRecognitionService(),
-    checkDatabaseConnection()
-  ]);
-  const recognitionOk = recognitionResult.status === 'fulfilled';
-  const databaseOk = databaseResult.status === 'fulfilled';
-  const healthy = recognitionOk && databaseOk && adminConfiguration.configured;
-
-  if (!recognitionOk) logRequestFailure(req, 'RECOGNITION_HEALTH_FAILED');
-  if (!databaseOk) logRequestFailure(req, 'DATABASE_HEALTH_FAILED');
-
-  res.status(recognitionOk && databaseOk ? 200 : 503).json({
+  const [compreface, database] = await Promise.all([recognitionHealth(req), databaseHealth(req)]);
+  const admin = adminHealth();
+  const healthy = compreface === 'ok' && database !== 'unavailable' && admin === 'ok';
+  res.status(healthy ? 200 : 503).json({
     status: healthy ? 'ok' : 'degraded',
-    services: {
-      backend: 'ok',
-      database: databaseOk ? databaseDriver : 'unavailable',
-      compreface: recognitionOk
-        ? 'ok'
-        : (recognitionConfiguration.configured ? 'unavailable' : 'not_configured'),
-      admin: adminConfiguration.configured ? 'ok' : 'not_configured'
-    },
+    services: { backend: 'ok', database, compreface, admin },
     timestamp: new Date().toISOString()
   });
 });
 
 app.get('/api/health/live', (_req, res) => {
   res.json({ status: 'ok', service: 'backend', timestamp: new Date().toISOString() });
+});
+
+app.get('/api/health/ready', async (req, res) => {
+  const database = await databaseHealth(req);
+  const admin = adminHealth();
+  const ready = database !== 'unavailable' && admin === 'ok';
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'degraded',
+    services: { backend: 'ok', database, admin },
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.get('/api/health/recognition', async (req, res) => {
+  const compreface = await recognitionHealth(req);
+  res.status(compreface === 'ok' ? 200 : 503).json({
+    status: compreface === 'ok' ? 'ok' : 'degraded',
+    services: { compreface },
+    timestamp: new Date().toISOString()
+  });
 });
 
 if (shouldServeClient) {

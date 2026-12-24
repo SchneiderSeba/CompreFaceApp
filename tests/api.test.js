@@ -35,6 +35,8 @@ const remoteFaces = new Map();
 let uploadCalls = 0;
 let uploadResponseLost = false;
 let deleteUnavailable = false;
+let engineUnavailable = false;
+let engineHealthCalls = 0;
 before(async () => {
   process.env.DATABASE_PATH = apiSqlite;
   if (process.env.CF_TEST_API_DATABASE_URL) process.env.DATABASE_URL = process.env.CF_TEST_API_DATABASE_URL;
@@ -51,6 +53,8 @@ before(async () => {
     const url = new URL(req.url, 'http://localhost');
     req.resume();
     res.setHeader('content-type', 'application/json');
+    if (url.pathname.endsWith('/faces') && req.method === 'GET') engineHealthCalls++;
+    if (engineUnavailable) { res.statusCode = 503; return res.end('{}'); }
     if (url.pathname.endsWith('/recognize')) return res.end(JSON.stringify(remoteFixture));
     const subject = url.searchParams.get('subject');
     if (url.pathname.endsWith('/faces') && req.method === 'POST') {
@@ -398,6 +402,57 @@ test('pairing is single-use, capture decisions are private, and revocation block
   assert.equal(JSON.stringify(await listed.json()).includes(terminal.pairingCode), false);
   assert.equal((await fetch(`${baseUrl}/admin/kiosks/${terminal.id}`, { method: 'DELETE', headers: write(adminCookie) })).status, 204);
   assert.equal((await capture()).status, 401);
+});
+
+test('readiness excludes engine, full and engine health signal 503 independently; manual attendance survives', async () => {
+  const check = async path => {
+    const response = await fetch(baseUrl + path);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return [response.status, await response.json()];
+  };
+  const full = await check('/api/health');
+  assert.equal(full[0], 200);
+  assert.equal(full[1].services.admin, 'ok');
+  assert.equal(full[1].services.compreface, 'ok');
+  const before = engineHealthCalls;
+  engineUnavailable = true;
+  try {
+    assert.equal((await check('/api/health/live'))[0], 200);
+    const ready = await check('/api/health/ready');
+    assert.equal(ready[0], 200);
+    assert.deepEqual(Object.keys(ready[1].services).sort(), ['admin', 'backend', 'database']);
+    assert.equal(engineHealthCalls, before);
+    const recognition = await check('/api/health/recognition');
+    assert.equal(recognition[0], 503);
+    assert.deepEqual(recognition[1].services, { compreface: 'unavailable' });
+    const degraded = await check('/api/health');
+    assert.equal(degraded[0], 503);
+    assert.equal(degraded[1].services.admin, 'ok');
+    assert.equal(degraded[1].services.compreface, 'unavailable');
+    const backend = await import('../database-provider.js');
+    const who = await backend.createEmployee({ displayName: 'Prueba Motor Caído', employeeCode: 'TEST-ENGINE-OFF',
+      comprefaceSubject: 'pending_TEST_ENGINE_OFF', comprefaceImageId: null });
+    const result = await fetch(baseUrl + '/admin/checkins/manual', { method: 'POST',
+      headers: write(adminCookie, { 'Idempotency-Key': 'engine-health-manual-001' }),
+      body: JSON.stringify({ employeeId: who.id, reason: 'Identidad supervisada sin motor' }) });
+    assert.equal(result.status, 201);
+    assert.equal((await backend.listCheckIns({ employeeId: who.id })).items[0].method, 'manual');
+  } finally { engineUnavailable = false; }
+  assert.equal((await check('/api/health/recognition'))[0], 200);
+});
+
+test('missing admin configuration yields 503 despite healthy database and engine', async () => {
+  const old = process.env.ADMIN_PASSWORD;
+  process.env.ADMIN_PASSWORD = '';
+  try {
+    const ready = await fetch(baseUrl + '/api/health/ready');
+    assert.equal(ready.status, 503);
+    assert.equal((await ready.json()).services.admin, 'not_configured');
+    const full = await fetch(baseUrl + '/api/health');
+    assert.equal(full.status, 503);
+    assert.equal((await full.json()).services.compreface, 'ok');
+    assert.equal((await fetch(baseUrl + '/api/health/live')).status, 200);
+  } finally { process.env.ADMIN_PASSWORD = old; }
 });
 
 test('records an active employee manually without images or similarity', async () => {
