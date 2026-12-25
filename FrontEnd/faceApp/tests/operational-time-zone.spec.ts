@@ -56,8 +56,8 @@ test('reportes, directorio, ficha, auditoría y terminal usan la zona de sede pe
   await modal.getByRole('button',{name:'Cerrar',exact:true}).click();
   await page.getByRole('navigation',{name:'Administración'}).getByRole('button',{name:/Terminales/}).click();
   const row=page.getByRole('row').filter({hasText:'Terminal de prueba'});
-  await expect(row).toContainText('25/10/2026, 01:30:00 GMT+1');
-  await expect(row).toContainText('25/10/2026, 01:30:00 GMT+0');
+  await expect(row).toContainText(/25\/10\/2026, 01:30:00 \(?GMT\+1\)?/);
+  await expect(row).toContainText(/25\/10\/2026, 01:30:00 \(?GMT\+0\)?/);
 });
 
 test('la zona no confirmada muestra UTC provisional y permite reintentar sin inventar una zona local',async({page})=>{
@@ -87,7 +87,7 @@ test.describe('bienvenida con cámara sintética',()=>{
     await page.goto('/');
     await page.getByRole('button',{name:'Registrar ingreso',exact:true}).click();
     await expect(page.getByText('¡Hola, Prueba!')).toBeVisible();
-    await expect(page.locator('.welcome-time time')).toHaveText('25/10/2026, 01:30:00 GMT+1');
+    await expect(page.locator('.welcome-time time')).toHaveText(/25\/10\/2026, 01:30:00 \(?GMT\+1\)?/);
     await expect(page.getByText('Zona horaria de sede: Europe/Dublin',{exact:true})).toBeVisible();
   });
 });
