@@ -211,6 +211,19 @@ paths:
         '201': { description: Asistencia registrada o confirmación de la original }
         '401': { description: Sin sesión administrativa }
         '409': { description: Cuenta distinta, referencia incompatible o empleado inactivo sin registro previo }
+  /api/operational-time-zone:
+    get:
+      summary: Consultar zona IANA de la sede, sin datos personales
+      responses:
+        '200':
+          description: Configuración operativa usada por los reportes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [timeZone]
+                properties:
+                  timeZone: { type: string, example: Europe/Dublin }
   /api/employees:
     get:
       summary: Listar empleados

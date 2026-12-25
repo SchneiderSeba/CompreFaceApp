@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, isApiError } from './api';
 import './App.css';
+import { isOperationalTimeZone } from './displayDate';
 import { AdminDashboard } from './components/AdminDashboard';
 import { WebCaptureV2 } from './components/WebCaptureV2';
 import { Welcome } from './components/Welcome';
@@ -16,6 +17,28 @@ function App() {
     preference.addEventListener('change',sync);
     return ()=>preference.removeEventListener('change',sync);
   },[]);
+  const [operationalTimeZone, setOperationalTimeZone] = useState<string | null>(null);
+  const [zoneRetry, setZoneRetry] = useState(0);
+  const retryTimeZone = useCallback(() => setZoneRetry(value => value + 1), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.get<{ timeZone: string }>('/api/operational-time-zone', { signal: controller.signal })
+      .then(({data}) => {
+        if (!controller.signal.aborted) setOperationalTimeZone(isOperationalTimeZone(data.timeZone) ? data.timeZone : null);
+      }).catch(() => {
+        if (!controller.signal.aborted) setOperationalTimeZone(null);
+      });
+    return () => controller.abort();
+  }, [route, zoneRetry]);
+  useEffect(() => {
+    window.addEventListener('focus', retryTimeZone);
+    window.addEventListener('online', retryTimeZone);
+    return () => {
+      window.removeEventListener('focus', retryTimeZone);
+      window.removeEventListener('online', retryTimeZone);
+    };
+  },[retryTimeZone]);
+
   const [welcomeRecognition, setWelcomeRecognition] = useState<RecognitionResponse | null>(null);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -123,7 +146,7 @@ function App() {
     return (
       <>
         {particles}
-        <Welcome recognition={welcomeRecognition} onFinish={returnToCheckIn} />
+        <Welcome recognition={welcomeRecognition} onFinish={returnToCheckIn} timeZone={operationalTimeZone} />
       </>
     );
   }
@@ -140,6 +163,8 @@ function App() {
           {particles}
           <AdminDashboard
             user={user}
+            timeZone={operationalTimeZone}
+            onRetryTimeZone={retryTimeZone}
             section={section}
             onNavigate={navigate}
             onLogout={() => void logout()}

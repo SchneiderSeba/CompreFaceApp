@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { apiPath, api, isApiError } from '../api';
+import { formatDateTime } from '../displayDate';
 import { EmployeePicker } from './EmployeePicker';
 import type { AttendanceReport, Employee } from '../types';
 
@@ -22,7 +23,7 @@ const method = (value: string | null | undefined) => value === 'manual' ? 'Marca
   : value === 'face' ? 'Marcación facial' : 'Método no registrado';
 
 export function AttendanceReports({onEmployee,onUnauthorized}: {
-  onEmployee:(id:number)=>void;onUnauthorized:()=>void
+  onEmployee:(id:number,timeZone:string)=>void;onUnauthorized:()=>void
 }) {
   const [draft,setDraft] = useState(initial);
   const [picked,setPicked] = useState<Employee|null>(null);
@@ -84,11 +85,7 @@ export function AttendanceReports({onEmployee,onUnauthorized}: {
 
   const invalidRange = draft.period === 'range' && (!draft.from || !draft.to || draft.from>draft.to);
   const summary=result?.report;
-  const zone=summary?.period.timeZone;
-  const dateTime=useMemo(()=>new Intl.DateTimeFormat('es',{
-    dateStyle:'short',timeStyle:'short',timeZone:zone || 'UTC'
-  }),[zone]);
-  const formattedInstant=(timestamp:string)=>dateTime.format(new Date(timestamp));
+  const formattedInstant=(timestamp:string)=>formatDateTime(timestamp,summary?.period.timeZone ?? null);
   const history=result?.checkIns;
   const maxDaily=Math.max(1,...(summary?.chart.map(row=>row.count) || []));
   const maxEmployee=Math.max(1,...(result?.employeeActivity.map(row=>row.count) || []));
@@ -155,7 +152,7 @@ export function AttendanceReports({onEmployee,onUnauthorized}: {
           <div className="panel-heading"><div><p className="app-kicker">Hasta 50 personas con marcas</p><h3>Actividad por empleado</h3></div></div>
           <div className="activity-chart">
             {result.employeeActivity.length===0 && <p className="admin-empty">No hay marcaciones para comparar.</p>}
-            {result.employeeActivity.map(item=><button type="button" key={item.employeeId} onClick={()=>onEmployee(item.employeeId)}>
+            {result.employeeActivity.map(item=><button type="button" key={item.employeeId} onClick={()=>onEmployee(item.employeeId,summary.period.timeZone)}>
               <span><strong>{item.displayName}</strong><small>{item.employeeCode}</small></span>
               <i><b style={{width:`${item.count/maxEmployee*100}%`}}/></i><em>{item.count}</em>
             </button>)}

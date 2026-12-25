@@ -43,6 +43,7 @@ import { decideAttendance } from './attendanceDecision.js';
 import { MAX_IMAGE_JSON_BYTES, validateImage } from './src/image-policy.js';
 import { importEmployeeCsv, MAX_EMPLOYEE_CSV_JSON_BYTES } from './src/employee-csv.js';
 import { sendReportCsv } from './src/report-export.js';
+import { reportConfiguration } from './src/report-period.js';
 import { SESSION_MAX_MS, validKioskId } from './src/kiosk-store.js';
 import {
   allowedClientOrigins, boundedCounters, concurrencyGate, enforceQuota, getCookie, guardWrites,
@@ -204,6 +205,12 @@ app.post('/api/auth/refresh', async (req, res) => {
   if (!session) return res.status(401).json({ error: 'No autenticado' });
   setProtectedCookie(res, SESSION_COOKIE, session.token, session.maxAgeSeconds);
   res.json({ user: session.user });
+});
+
+// Public, non-personal configuration also used by the kiosk confirmation.
+app.get('/api/operational-time-zone', (_req, res) => {
+  const { timeZone } = reportConfiguration();
+  res.set('Cache-Control','no-store').json({ timeZone });
 });
 
 app.get('/api/employees', requireAdmin, async (req, res) => {

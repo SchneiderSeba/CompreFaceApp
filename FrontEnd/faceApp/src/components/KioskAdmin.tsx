@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isApiError } from '../api';
+import { formatDateTime } from '../displayDate';
 
 type KioskStatus = 'pending' | 'bound' | 'expired' | 'revoked';
 const statusLabels: Record<KioskStatus, string> = {
@@ -25,7 +26,7 @@ interface Pairing {
   expiresAt: string;
 }
 
-export function KioskAdmin({ onUnauthorized }: { onUnauthorized: () => void }) {
+export function KioskAdmin({ timeZone, onUnauthorized }: { timeZone: string | null; onUnauthorized: () => void }) {
   const [kiosks, setKiosks] = useState<Kiosk[]>([]);
   const [label, setLabel] = useState('');
   const [pairing, setPairing] = useState<Pairing | null>(null);
@@ -135,7 +136,7 @@ export function KioskAdmin({ onUnauthorized }: { onUnauthorized: () => void }) {
         <label>Etiqueta de la terminal <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60} required /></label>
         <button type="submit" className="primary-action" disabled={busy || !label.trim()}>Generar código</button>
       </form>
-      {pairing && <p role="status">Código de un solo uso: <strong>{pairing.pairingCode}</strong> · vence a las {new Date(pairing.expiresAt).toLocaleTimeString()}.
+      {pairing && <p role="status">Código de un solo uso: <strong>{pairing.pairingCode}</strong> · vence: {formatDateTime(pairing.expiresAt,timeZone)}.
         <button type="button" className="secondary-action" onClick={() => setPairing(null)}>Ocultar</button></p>}
       {message && <p role="status">{message}</p>}
       <button type="button" className="secondary-action" onClick={() => void load()} disabled={checking || busy}>Actualizar estados</button>
@@ -147,9 +148,9 @@ export function KioskAdmin({ onUnauthorized }: { onUnauthorized: () => void }) {
           <tbody>{kiosks.map((kiosk) => <tr key={kiosk.id}>
             <td>{kiosk.label}</td><td>{statusLabels[kiosk.status] ?? 'No confirmado'}</td>
             <td>{(kiosk.sessionExpiresAt || kiosk.pairingExpiresAt)
-              ? new Date((kiosk.sessionExpiresAt || kiosk.pairingExpiresAt)!).toLocaleString()
+              ? formatDateTime(kiosk.sessionExpiresAt || kiosk.pairingExpiresAt,timeZone)
               : '—'}</td>
-            <td>{kiosk.lastUsedAt ? new Date(kiosk.lastUsedAt).toLocaleString() : 'Sin uso registrado'}</td>
+            <td>{formatDateTime(kiosk.lastUsedAt,timeZone,'Sin uso registrado')}</td>
             <td>
               {(kiosk.status === 'expired' || kiosk.status === 'pending') &&
                 <button type="button" className="secondary-action" disabled={busy || listError}

@@ -10,6 +10,7 @@ test('estados confirmados y renovación de código en administración de termina
     { ...common, id: 'revoked', label: 'Tablet revocada', status: 'revoked', revokedAt: '2026-01-01T10:00:00Z' },
   ];
   let failing = false;
+  await page.route('**/api/operational-time-zone', route => route.fulfill({ json: { timeZone: 'UTC' } }));
   await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 1, username: 'admin-prueba', displayName: 'Admin de prueba', role: 'admin' } } }));
   await page.route('**/csrf-token', route => route.fulfill({ json: { csrfToken: 'test-token' } }));
   await page.route('**/admin/kiosks', route => route.fulfill(failing ? { status: 503, json: {} } : { json: kiosks }));

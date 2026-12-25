@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 async function openDiagnostics(page: Page) {
+  await page.route('**/api/operational-time-zone', route => route.fulfill({ json: { timeZone: 'UTC' } }));
   await page.route('**/api/auth/me', route => route.fulfill({
     json: { user: { id: 1, username: 'admin-prueba', displayName: 'Admin de prueba', role: 'admin' } },
   }));

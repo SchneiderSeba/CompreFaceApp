@@ -2,9 +2,11 @@ import { useEffect } from 'react';
 import { flushSync } from 'react-dom';
 import type { RecognitionResponse } from '../types';
 import './Welcome.css';
+import { formatDateTime, zoneLabel } from '../displayDate';
 
-export function Welcome({ recognition, onFinish }: {
+export function Welcome({ recognition, onFinish, timeZone }: {
   recognition: RecognitionResponse;
+  timeZone: string | null;
   onFinish: () => void;
 }) {
   useEffect(() => {
@@ -29,8 +31,8 @@ export function Welcome({ recognition, onFinish }: {
         <h1>{recognition.firstName ? `¡Hola, ${recognition.firstName}!` : 'Registro confirmado'}</h1>
         {Number.isFinite(date.getTime()) && (
           <p className="welcome-time"><time dateTime={date.toISOString()}>
-            {date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </time></p>
+            {formatDateTime(recognition.occurredAt,timeZone)}
+          </time><br/><small>{zoneLabel(timeZone)}</small></p>
         )}
         <p>Referencia: {recognition.eventRef}</p>
         <button type="button" className="primary-action welcome-button" onClick={onFinish}>

@@ -680,7 +680,12 @@ real; las páginas y el CSV conservan ese corte hasta volver a aplicar.
 
 - `REPORT_TIME_ZONE` acepta una zona IANA y por defecto es `UTC`. Para una sede en
   Dublín configurá `Europe/Dublin`; para otra sede, confirmá su zona antes de
-  desplegar. La base sigue guardando instantes UTC. El rango empieza en la
+  desplegar. `GET /api/operational-time-zone` devuelve esa misma zona sin
+  datos de empleados y sin caché. El directorio, fichas, auditoría, terminales
+  y bienvenida muestran los instantes en la zona de sede, con su desplazamiento
+  UTC; si no se puede confirmar la configuración, se indica UTC provisional.
+  El reporte usa la zona confirmada de su propio corte. La base sigue guardando
+  instantes UTC. El rango empieza en la
   medianoche local inicial y termina antes de la medianoche posterior al
   último día elegido, acotado también por el corte.
 - `WORKDAY_START` (por defecto `09:00`) es solo una referencia: se compara con el

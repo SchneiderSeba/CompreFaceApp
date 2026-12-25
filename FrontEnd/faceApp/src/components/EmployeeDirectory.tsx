@@ -14,8 +14,8 @@ type ImportResult={
   omittedRows:Array<{row:number;reason:string}>;
 };
 
-export function EmployeeDirectory({actorId,revision,onEmployee,onUnauthorized}:{
-  actorId:number;revision:number;onEmployee:(employee:Employee)=>void;onUnauthorized:()=>void;
+export function EmployeeDirectory({actorId,timeZone,revision,onEmployee,onUnauthorized}:{
+  actorId:number;timeZone:string|null;revision:number;onEmployee:(employee:Employee)=>void;onUnauthorized:()=>void;
 }) {
   const [mode,setMode]=useState<'directory'|'diagnostics'>('directory');
   const [filter,setFilter]=useState({search:'',active:'all',sort:'name',page:1});
@@ -119,8 +119,8 @@ export function EmployeeDirectory({actorId,revision,onEmployee,onUnauthorized}:{
               <td><button className="employee-name-button" type="button" onClick={()=>onEmployee(employee)}>
                 <span className="employee-avatar">{employee.displayName.charAt(0).toUpperCase()}</span><strong>{employee.displayName}</strong></button></td>
               <td>{employee.employeeCode} {employee.active===false && <span className="status-pill">Inactivo</span>}</td>
-              <td>{employee.checkInCount}</td><td>{formatDateTime(employee.lastCheckInAt)}</td>
-              <td>{formatDateTime(employee.createdAt)}<button type="button" className="table-action" disabled={statusBusy!==null}
+              <td>{employee.checkInCount}</td><td>{formatDateTime(employee.lastCheckInAt,timeZone)}</td>
+              <td>{formatDateTime(employee.createdAt,timeZone)}<button type="button" className="table-action" disabled={statusBusy!==null}
                 onClick={()=>void toggle(employee)}>{employee.active===false?'Reactivar':'Desactivar'}</button></td>
             </tr>)}</tbody>
           </table>{!data.employees.length && <p className="admin-empty">Sin coincidencias.</p>}</div>
