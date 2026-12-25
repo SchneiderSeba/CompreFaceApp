@@ -401,24 +401,32 @@ export async function createManualCheckIn({ employeeId, reason, actorUserId, req
   }
   const key = requestKey ? `manual-v1:${actorUserId}:${requestKey}` : null;
   return attendanceTransaction(async (client) => {
-    const { rowCount } = await client.query('SELECT id FROM empleados WHERE id = $1 AND activo IS TRUE FOR UPDATE', [employeeId]);
-    if (!rowCount) return null;
+    // Lock even inactive employees so a retry racing the original insert or a
+    // deactivation sees the committed event before checking eligibility.
+    const { rows: [employee] } = await client.query('SELECT id, activo FROM empleados WHERE id = $1 FOR UPDATE', [employeeId]);
+    const findExisting = async () => key ? (await client.query(
+      "SELECT id, empleado_id, manual_reason, checked_in_at, event_ref FROM check_ins WHERE idempotency_key=$1 AND method='manual'",
+      [key])).rows[0] : null;
+    const resultFor = row => {
+      if (!row || Number(row.empleado_id) !== employeeId || row.manual_reason !== explanation) {
+        throw new AppError('INCOMPATIBLE_REQUEST','La referencia corresponde a otro ingreso manual.',409);
+      }
+      return { id: row.id, eventRef: row.event_ref, employeeId: Number(row.empleado_id), checkedInAt: serializedDate(row.checked_in_at) };
+    };
+    const existing = await findExisting();
+    if (existing) return resultFor(existing);
+    if (!employee?.activo) return null;
     const { rows: [inserted] } = await client.query(`
       INSERT INTO check_ins (empleado_id, method, manual_reason, idempotency_key, event_ref)
       VALUES ($1, 'manual', $2, $3, $4) ON CONFLICT DO NOTHING
       RETURNING id, empleado_id, checked_in_at, event_ref
     `, [employeeId, explanation, key, randomUUID()]);
-    const row = inserted ?? (await client.query(
-      "SELECT id, empleado_id, manual_reason, checked_in_at, event_ref FROM check_ins WHERE idempotency_key=$1 AND method='manual'",
-      [key])).rows[0];
-    if (!inserted && (!row || Number(row.empleado_id) !== employeeId || row.manual_reason !== explanation)) {
-      throw new AppError('INCOMPATIBLE_REQUEST','La referencia corresponde a otro ingreso manual.',409);
-    }
-    if (inserted) await client.query(`
+    if (!inserted) return resultFor(await findExisting());
+    await client.query(`
       INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
       VALUES ($1, 'employee.manual_check_in', 'employee', $2, $3)
-    `, [actorUserId, employeeId, JSON.stringify({ eventId: row.id })]);
-    return { id: row.id, eventRef: row.event_ref, employeeId: Number(row.empleado_id), checkedInAt: serializedDate(row.checked_in_at) };
+    `, [actorUserId, employeeId, JSON.stringify({ eventId: inserted.id })]);
+    return resultFor({ ...inserted, manual_reason: explanation });
   });
 }
 

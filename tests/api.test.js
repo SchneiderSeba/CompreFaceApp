@@ -562,19 +562,39 @@ test('lost upload response recovered without resubmitting the photo; cleanup doe
   assert.ok((await store.listAuditLog({entityId:old.id})).some(event => event.action === 'employee.face_reassigned'));
 });
 
-test('manual attendance replays only the same administrator, employee and reason', async () => {
+test('manual attendance replays only the same administrator, employee and reason, including after deactivation', async () => {
   const provider = await import('../database-provider.js');
   const who = await provider.createEmployee({ displayName:'Otra Prueba Manual',employeeCode:'PILOT-03',
     comprefaceSubject:'manual-pilot-03',comprefaceImageId:null });
+  const actor = Number((await provider.findAdminByUsername('admin-test')).id);
+  const route = '/admin/checkins/manual/recoverable';
   const key = 'another-manual-checkin-03';
-  const body = {employeeId:who.id,reason:'Registro supervisado'};
-  const [a,b] = await Promise.all([writeOp('/admin/checkins/manual','POST',key,body),writeOp('/admin/checkins/manual','POST',key,body)]);
+  const body = {employeeId:who.id,reason:'Registro supervisado',actorId:actor};
+  assert.equal((await writeOp(route,'POST',key,{...body,actorId:actor+1})).status,409);
+  assert.equal((await provider.listCheckIns({employeeId:who.id})).total,0);
+  const [a,b] = await Promise.all([writeOp(route,'POST',key,body),writeOp(route,'POST',key,body)]);
   assert.equal(a.status,201);
   assert.equal(b.status,201);
-  assert.deepEqual(await a.json(),await b.json());
-  assert.equal((await writeOp('/admin/checkins/manual','POST',key,{...body,reason:'Otro motivo'})).status,409);
+  const original = await a.json();
+  assert.deepEqual(await b.json(),original);
+  assert.equal((await writeOp(route,'POST',key,{...body,reason:'Otro motivo'})).status,409);
+  await provider.setEmployeeActive({id:who.id,active:false,actorUserId:actor});
+  const retry = await writeOp(route,'POST',key,body);
+  assert.equal(retry.status,201);
+  assert.deepEqual(await retry.json(),original);
+  assert.equal((await writeOp(route,'POST',key,{...body,reason:'Otro motivo'})).status,409);
+  const inactive = await writeOp(route,'POST','other-manual-checkin-unavailable',body);
+  assert.equal(inactive.status,409);
+  assert.equal((await inactive.json()).code,'EMPLOYEE_UNAVAILABLE');
+  assert.equal((await fetch(baseUrl+route,{method:'POST',headers:write('',{'Idempotency-Key':key}),body:JSON.stringify(body)})).status,401);
   assert.equal((await provider.listCheckIns({employeeId:who.id})).total,1);
   assert.equal((await provider.listAuditLog({entityId:who.id})).filter(item=>item.action==='employee.manual_check_in').length,1);
+  await provider.setEmployeeActive({id:who.id,active:true,actorUserId:actor});
+  const distinct = await writeOp(route,'POST','distinct-manual-checkin-03',body);
+  assert.equal(distinct.status,201);
+  assert.notEqual((await distinct.json()).eventRef,original.eventRef);
+  assert.equal((await provider.listCheckIns({employeeId:who.id})).total,2);
+  assert.equal((await provider.listAuditLog({entityId:who.id})).filter(item=>item.action==='employee.manual_check_in').length,2);
 });
 
 test('abandoning an uncertain empty subject never links a late remote example', async () => {
