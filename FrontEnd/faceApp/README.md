@@ -124,7 +124,13 @@ no está desplegado.
 Aplicá **Hoy**, **Últimos 7 días**, **Últimos 30 días** o un rango personalizado;
 el filtro de empleado es opcional. Aplicar vuelve a la primera página y fija
 el corte que usan el detalle y el CSV. El panel muestra la zona, fechas y hora
-de referencia de la sede. **Descargar CSV completo** incluye todas las filas
+de referencia de la sede. El directorio, la ficha, la auditoría, las terminales
+y la bienvenida usan también `REPORT_TIME_ZONE`, no la zona del navegador.
+Se muestra el desplazamiento UTC para distinguir las dos horas locales iguales
+al terminar el horario de verano. Si la configuración no se puede confirmar,
+las fechas fuera del reporte se muestran como **UTC provisional** y se ofrece
+reintentar. El reporte conserva su zona confirmada por el backend.
+**Descargar CSV completo** incluye todas las filas
 del período, no solo las de la página visible. Las etiquetas «primer ingreso
 después de hora» y «sin marcación» son descriptivas; no representan turnos,
 tardanzas justificadas o ausencias.

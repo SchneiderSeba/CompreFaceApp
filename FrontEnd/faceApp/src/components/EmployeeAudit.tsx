@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, isApiError } from '../api';
+import { formatDateTime } from '../displayDate';
 
 type Entry = {
   id: number;
@@ -16,11 +17,7 @@ const actions: Record<string,string> = {
   'employee.face_operation_abandoned':'Operación facial descartada',
   'employee.manual_check_in':'Marcación manual', 'employee.check_in_voided':'Marcación anulada'
 };
-const date = (value:string) => new Date(
-  /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : value.replace(' ','T')+'Z'
-).toLocaleString('es',{dateStyle:'short',timeStyle:'short'});
-
-export function EmployeeAudit({ employeeId, onUnauthorized }: {employeeId:number;onUnauthorized:()=>void}) {
+export function EmployeeAudit({ employeeId, timeZone, onUnauthorized }: {employeeId:number;timeZone:string|null;onUnauthorized:()=>void}) {
   const [page,setPage] = useState(1);
   const [items,setItems] = useState<Entry[]>([]);
   const [status,setStatus] = useState<'loading'|'ready'|'error'>('loading');
@@ -46,8 +43,8 @@ export function EmployeeAudit({ employeeId, onUnauthorized }: {employeeId:number
       {items.length===0 ? <p>No hay cambios registrados en esta página.</p> : <ol>
         {items.map(item=><li key={item.id}>
           <strong>{actions[item.action] || 'Cambio registrado'}</strong>
-          <small>{date(item.createdAt)} · {item.actor ? item.actor.displayName || 'Cuenta #'+item.actor.id : 'Sin actor registrado'}</small>
-          {item.details.checkedInAt && <small>Original #{item.details.eventId}: {date(item.details.checkedInAt)}</small>}
+          <small>{formatDateTime(item.createdAt,timeZone)} · {item.actor ? item.actor.displayName || 'Cuenta #'+item.actor.id : 'Sin actor registrado'}</small>
+          {item.details.checkedInAt && <small>Original #{item.details.eventId}: {formatDateTime(item.details.checkedInAt,timeZone)}</small>}
           {item.details.reason && <span>Motivo: {item.details.reason}</span>}
           {!!item.details.fields?.length && <small>Campos modificados: {item.details.fields.join(', ')}</small>}
         </li>)}

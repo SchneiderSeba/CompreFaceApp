@@ -7,6 +7,7 @@ test('recupera la intención manual exacta tras un acuse perdido, navegación, r
   let actor = 1;
   let active = true;
   const posts: Array<{ key: string; body: { actorId: number; employeeId: number; reason: string } }> = [];
+  await page.route('**/api/operational-time-zone', route => route.fulfill({ json: { timeZone: 'UTC' } }));
   await page.route('**/api/auth/me',route=>route.fulfill({json:{user: {id:actor,username:'synthetic-admin',displayName:'Admin de prueba',role:'admin'}}}));
   await page.route('**/csrf-token',route=>route.fulfill({json:{csrfToken:'synthetic'}}));
   await page.route('**/api/employees?**',route=>{

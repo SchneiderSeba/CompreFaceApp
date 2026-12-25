@@ -622,6 +622,20 @@ test('abandoning an uncertain empty subject never links a late remote example', 
   assert.equal((await provider.getEmployeeById(live.id)).comprefaceImageId,live.comprefaceImageId);
 });
 
+test('operational timezone is the configured report zone, non-personal, uncacheable and UTC by default', async () => {
+  const response = await fetch(baseUrl+'/api/operational-time-zone');
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{timeZone:'Europe/Dublin'});
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const existing = process.env.REPORT_TIME_ZONE;
+  try {
+    delete process.env.REPORT_TIME_ZONE;
+    const fallback = await fetch(baseUrl+'/api/operational-time-zone');
+    assert.equal(fallback.status,200);
+    assert.deepEqual(await fallback.json(),{timeZone:'UTC'});
+  } finally { process.env.REPORT_TIME_ZONE = existing; }
+});
+
 test('report summary, list, chart and full CSV agree across Dublin midnight, DST and page ties',async()=>{
   const provider=await import('../database-provider.js');
   const staff = await Promise.all(['REPORT-A','REPORT-B','REPORT-C','REPORT-D'].map(employeeCode=>

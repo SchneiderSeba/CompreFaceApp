@@ -15,6 +15,7 @@ async function startKiosk(page: Page) {
   let holdRecognition: Promise<void> | null = null;
   let recognitionRelease: (() => void) | null = null;
   let disconnectStatus = 204;
+  await page.route('**/api/operational-time-zone', route => route.fulfill({ json: { timeZone: 'UTC' } }));
   await page.route('**/api/auth/me', route => route.fulfill({ status: 401, json: {} }));
   await page.route('**/csrf-token', route => route.fulfill({ json: { csrfToken: 'test-csrf' } }));
   await page.route('**/kiosk/session', route => {

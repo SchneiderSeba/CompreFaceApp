@@ -16,3 +16,6 @@ La integración de salud del backend se omite por defecto. Con `RUN_INTEGRATION_
 
 ## Marcación manual recuperable
 La prueba HTTP de `tests/api.test.js` verifica la misma respuesta después de la baja, rechazo de cambios de motivo y cuenta, ausencia de registros duplicados y dos intenciones genuinamente distintas. Se ejecuta en SQLite y PostgreSQL. Playwright simula una confirmación perdida con recarga y cambio de sección.
+
+## Zona operativa
+La API prueba el origen de la zona y la respuesta sin caché. Chromium emula un navegador en Los Ángeles con sede en Dublín: compara el mismo instante en reportes, directorio, ficha, auditoría y terminales, incluyendo el cambio de hora de otoño y recuperación de una consulta de zona fallida.

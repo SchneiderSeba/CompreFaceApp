@@ -4,11 +4,14 @@ import {KioskAdmin} from './KioskAdmin';
 import {AttendanceReports} from './AttendanceReports';
 import {EmployeeDirectory} from './EmployeeDirectory';
 import {EmployeeModal} from './EmployeeModal';
+import {zoneLabel} from '../displayDate';
 import type {AuthUser,Employee} from '../types';
 import './AdminDashboard.css';
 
 interface AdminDashboardProps {
   user:AuthUser;
+  timeZone:string|null;
+  onRetryTimeZone:()=>void;
   section:'charts'|'employees'|'kiosks';
   onNavigate:(path:string)=>void;
   onLogout:()=>void;
@@ -16,20 +19,20 @@ interface AdminDashboardProps {
   loggingOut:boolean;
   onUnauthorized:()=>void;
 }
-export function AdminDashboard({user,section,onNavigate,onLogout,logoutError,loggingOut,onUnauthorized}:AdminDashboardProps) {
-  const [selected,setSelected]=useState<Employee|null>(null);
+export function AdminDashboard({user,timeZone,onRetryTimeZone,section,onNavigate,onLogout,logoutError,loggingOut,onUnauthorized}:AdminDashboardProps) {
+  const [selected,setSelected]=useState<{employee:Employee;reportZone?:string}|null>(null);
   const [error,setError]=useState('');
   const [revision,setRevision]=useState(0);
   const request=useRef<AbortController|null>(null);
   useEffect(()=>()=>request.current?.abort(),[section]);
   const close=useCallback(()=>setSelected(null),[]);
-  const open=async(id:number)=>{
+  const open=async(id:number,reportZone:string)=>{
     request.current?.abort();
     const active=new AbortController();request.current=active;
     setError('');
     try {
       const {data}=await api.get<{employee:Employee}>('/api/employees/'+id,{signal:active.signal});
-      if(!active.signal.aborted) setSelected(data.employee);
+      if(!active.signal.aborted) setSelected({employee:data.employee,reportZone});
     } catch(error) {
       if(!active.signal.aborted) setError(apiErrorMessage(error,onUnauthorized,'No se pudo abrir la ficha.'));
     }
@@ -76,13 +79,14 @@ export function AdminDashboard({user,section,onNavigate,onLogout,logoutError,log
           </div>
         </header>
 
+        {section!=='charts' && <p className="report-note">{zoneLabel(timeZone)} {!timeZone && <button type="button" className="secondary-action" onClick={onRetryTimeZone}>Reintentar zona horaria</button>}</p>}
         {logoutError && <p role="alert" className="admin-state admin-state--error">{logoutError}</p>}
         {error && <p role="alert" className="admin-state admin-state--error">{error}</p>}
-        {section==='kiosks' && <KioskAdmin onUnauthorized={onUnauthorized}/>}
-        {section==='charts' && <AttendanceReports onEmployee={(id)=>void open(id)} onUnauthorized={onUnauthorized}/>}
-        {section==='employees' && <EmployeeDirectory key={user.id} actorId={user.id} revision={revision} onEmployee={setSelected} onUnauthorized={onUnauthorized}/>}
+        {section==='kiosks' && <KioskAdmin timeZone={timeZone} onUnauthorized={onUnauthorized}/>}
+        {section==='charts' && <AttendanceReports onEmployee={(id,zone)=>void open(id,zone)} onUnauthorized={onUnauthorized}/>}
+        {section==='employees' && <EmployeeDirectory key={user.id} actorId={user.id} timeZone={timeZone} revision={revision} onEmployee={employee=>setSelected({employee})} onUnauthorized={onUnauthorized}/>}
       </main>
-      {selected && <EmployeeModal key={selected.id} employee={selected} onClose={close}
+      {selected && <EmployeeModal key={selected.employee.id} employee={selected.employee} timeZone={selected.reportZone ?? timeZone} onClose={close}
         onChanged={()=>setRevision(n=>n+1)} onUnauthorized={onUnauthorized}/>}
     </div>
   );

@@ -1,12 +1,12 @@
-import {formatDateTime} from '../displayDate';
+import {formatDateTime,zoneLabel} from '../displayDate';
 import {useEffect,useRef,useState} from 'react';
 import {api,apiErrorMessage,isApiError} from '../api';
 import {readLocalFile} from '../localFiles';
 import {EmployeeAudit} from './EmployeeAudit';
 import type {Employee} from '../types';
 
-export function EmployeeModal({employee,onClose,onChanged,onUnauthorized}:{
-  employee:Employee;onClose:()=>void;onChanged:(employee?:Employee)=>void;onUnauthorized:()=>void;
+export function EmployeeModal({employee,timeZone,onClose,onChanged,onUnauthorized}:{
+  employee:Employee;timeZone:string|null;onClose:()=>void;onChanged:(employee?:Employee)=>void;onUnauthorized:()=>void;
 }) {
   const [selectedEmployee,setSelectedEmployee]=useState(employee);
   const [editName,setEditName]=useState(employee.displayName);
@@ -111,15 +111,16 @@ export function EmployeeModal({employee,onClose,onChanged,onUnauthorized}:{
               <div><p className="app-kicker">Ficha del empleado</p><h2 id="employee-modal-title">{selectedEmployee.displayName}</h2></div>
               <button aria-label="Cerrar" onClick={() => onClose()}>×</button>
             </header>
+            <p className="report-note">{zoneLabel(timeZone)}</p>
             <form onSubmit={saveEmployee}>
               <label>Nombre completo<input value={editName} maxLength={120} required onChange={(event) => setEditName(event.target.value)} /></label>
               <label>Legajo<input value={editCode} pattern={"[A-Za-z0-9_\\-]{2,32}"} required onChange={(event) => setEditCode(event.target.value.toUpperCase())} /></label>
               <div className="employee-readonly-grid">
                 <div><span>Referencia facial</span><strong>{selectedEmployee.comprefaceSubject ?? 'Sin vínculo'}</strong></div>
                 <div><span>Check-ins</span><strong>{selectedEmployee.checkInCount}</strong></div>
-                <div><span>Último ingreso</span><strong>{formatDateTime(selectedEmployee.lastCheckInAt)}</strong></div>
-                <div><span>Registrado</span><strong>{formatDateTime(selectedEmployee.createdAt)}</strong></div>
-                <div><span>Última edición</span><strong>{formatDateTime(selectedEmployee.updatedAt)}</strong></div>
+                <div><span>Último ingreso</span><strong>{formatDateTime(selectedEmployee.lastCheckInAt,timeZone)}</strong></div>
+                <div><span>Registrado</span><strong>{formatDateTime(selectedEmployee.createdAt,timeZone)}</strong></div>
+                <div><span>Última edición</span><strong>{formatDateTime(selectedEmployee.updatedAt,timeZone)}</strong></div>
               </div>
               <div className="face-management"><strong>Rostro facial</strong><span>{selectedEmployee.comprefaceImageId ? 'Registrado en CompreFace' : 'Sin rostro registrado'}</span><label className="secondary-action">{selectedEmployee.comprefaceImageId ? 'Reemplazar rostro' : 'Registrar rostro'}<input hidden type="file" accept="image/jpeg,image/png" disabled={saving} onChange={replaceFace} /></label>{selectedEmployee.comprefaceImageId && <button type="button" className="danger-action" disabled={saving} onClick={() => void removeFace()}>Eliminar rostro</button>}{replaceNeedsRetry && editError && <button type="button" disabled={saving} onClick={() => void retryReplacement()}>Reintentar el mismo envío</button>}</div>
               {editError && <p className="form-message form-message--error">{editError}</p>}
@@ -130,7 +131,7 @@ export function EmployeeModal({employee,onClose,onChanged,onUnauthorized}:{
             </form>
             <button type="button" className="secondary-action" aria-expanded={showAudit}
               onClick={()=>setShowAudit(value=>!value)}>{showAudit ? 'Ocultar historial' : 'Ver historial de cambios'}</button>
-            {showAudit && <EmployeeAudit key={selectedEmployee.id} employeeId={selectedEmployee.id} onUnauthorized={onUnauthorized}/>}
+            {showAudit && <EmployeeAudit key={selectedEmployee.id} employeeId={selectedEmployee.id} timeZone={timeZone} onUnauthorized={onUnauthorized}/>}
           </section>
         </div>
   );
