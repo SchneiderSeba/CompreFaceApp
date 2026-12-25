@@ -108,6 +108,17 @@ tardías. La ficha solo se vuelve a habilitar con un vínculo confirmado.
 En alta, reemplazo y marcación, reintentar conserva la clave de la misma acción.
 No es necesario volver a tomar una foto para reconciliar una operación pendiente.
 
+**Registro sin biometría:** antes de enviar se conserva en sessionStorage de la
+pestaña, por administrador, únicamente la clave, el ID del empleado y el motivo
+no sensible. No se guarda ninguna foto ni ficha. Si se pierde la respuesta,
+`Reintentar el mismo ingreso` conserva la intención incluso al recargar o regresar
+desde otra sección. No se puede editar ni iniciar otra hasta confirmar o recibir
+la negativa definitiva por empleado inactivo. Si cambia la sesión, no se reenvía
+bajo otra cuenta. Si se cierra la pestaña, se elimina el almacenamiento o no
+puede recuperarse la referencia, hay que comprobar el historial antes de
+registrar de nuevo. El frontend no vuelve al endpoint legacy si el nuevo todavía
+no está desplegado.
+
 ### Administración → Reportes
 
 Aplicá **Hoy**, **Últimos 7 días**, **Últimos 30 días** o un rango personalizado;

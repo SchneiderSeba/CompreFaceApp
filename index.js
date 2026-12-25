@@ -153,7 +153,12 @@ app.delete('/admin/kiosks/:id', requireAdmin, async (req, res) => {
   }
   res.status(204).end();
 });
-app.post('/admin/checkins/manual', requireAdmin, jsonOnly, smallJson, async (req, res) => {
+app.post(['/admin/checkins/manual', '/admin/checkins/manual/recoverable'], requireAdmin, jsonOnly, smallJson, async (req, res) => {
+  // A stale tab must not replay its pending intent under a different account.
+  // The new client uses a versioned route and never falls back to older behavior.
+  if (req.path.endsWith('/recoverable') && req.body?.actorId !== req.user.id) {
+    return res.status(409).json({ code: 'MANUAL_ACTOR_CHANGED', error: 'La sesión ya no corresponde al administrador del ingreso.' });
+  }
   const employeeId = parsePositiveId(String(req.body?.employeeId ?? ''), 'El empleado');
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (!validAdjustmentReason(reason)) {

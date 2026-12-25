@@ -388,23 +388,29 @@ export function createManualCheckIn({ employeeId, reason, actorUserId, requestKe
   }
   const key = requestKey ? `manual-v1:${actorUserId}:${requestKey}` : null;
   return attendanceTransaction(() => {
+    const findExisting = () => key ? database.prepare(
+      "SELECT id, empleado_id, manual_reason, checked_in_at, event_ref FROM check_ins WHERE idempotency_key=? AND method='manual'"
+    ).get(key) : null;
+    const resultFor = row => {
+      if (!row || row.empleado_id !== employeeId || row.manual_reason !== explanation) {
+        throw new AppError('INCOMPATIBLE_REQUEST','La referencia corresponde a otro ingreso manual.',409);
+      }
+      return { id: row.id, eventRef: row.event_ref, employeeId: row.empleado_id, checkedInAt: attendanceDate(row.checked_in_at) };
+    };
+    const existing = findExisting();
+    if (existing) return resultFor(existing);
     if (!database.prepare('SELECT id FROM empleados WHERE id = ? AND activo = 1').get(employeeId)) return null;
     const inserted = database.prepare(`
       INSERT INTO check_ins (empleado_id, method, manual_reason, idempotency_key, event_ref)
       VALUES (?, 'manual', ?, ?, ?) ON CONFLICT DO NOTHING
       RETURNING id, empleado_id, checked_in_at, event_ref
     `).get(employeeId, explanation, key, randomUUID());
-    const row = inserted ?? database.prepare(
-      "SELECT id, empleado_id, manual_reason, checked_in_at, event_ref FROM check_ins WHERE idempotency_key=? AND method='manual'"
-    ).get(key);
-    if (!inserted && (!row || row.empleado_id !== employeeId || row.manual_reason !== explanation)) {
-      throw new AppError('INCOMPATIBLE_REQUEST','La referencia corresponde a otro ingreso manual.',409);
-    }
-    if (inserted) database.prepare(`
+    if (!inserted) return resultFor(findExisting());
+    database.prepare(`
       INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
       VALUES (?, 'employee.manual_check_in', 'employee', ?, ?)
-    `).run(actorUserId, employeeId, JSON.stringify({ eventId: row.id }));
-    return { id: row.id, eventRef: row.event_ref, employeeId: row.empleado_id, checkedInAt: attendanceDate(row.checked_in_at) };
+    `).run(actorUserId, employeeId, JSON.stringify({ eventId: inserted.id }));
+    return resultFor({ ...inserted, manual_reason: explanation });
   });
 }
 

@@ -13,3 +13,6 @@ La integración de salud del backend se omite por defecto. Con `RUN_INTEGRATION_
 
 ## Terminales
 `node --test tests/kiosk-store.test.js` usa un reloj simulado para comprobar el límite exacto de vencimiento, renovación y revocación en SQLite sin secretos en listados. `tests/api.test.js` verifica permisos, CSRF, estado y renovación en las rutas reales con datos sintéticos, tanto con SQLite como con el PostgreSQL de prueba configurado. El frontend prueba la vista de terminales con Playwright y API simulada.
+
+## Marcación manual recuperable
+La prueba HTTP de `tests/api.test.js` verifica la misma respuesta después de la baja, rechazo de cambios de motivo y cuenta, ausencia de registros duplicados y dos intenciones genuinamente distintas. Se ejecuta en SQLite y PostgreSQL. Playwright simula una confirmación perdida con recarga y cambio de sección.

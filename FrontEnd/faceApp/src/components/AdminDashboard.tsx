@@ -80,7 +80,7 @@ export function AdminDashboard({user,section,onNavigate,onLogout,logoutError,log
         {error && <p role="alert" className="admin-state admin-state--error">{error}</p>}
         {section==='kiosks' && <KioskAdmin onUnauthorized={onUnauthorized}/>}
         {section==='charts' && <AttendanceReports onEmployee={(id)=>void open(id)} onUnauthorized={onUnauthorized}/>}
-        {section==='employees' && <EmployeeDirectory revision={revision} onEmployee={setSelected} onUnauthorized={onUnauthorized}/>}
+        {section==='employees' && <EmployeeDirectory key={user.id} actorId={user.id} revision={revision} onEmployee={setSelected} onUnauthorized={onUnauthorized}/>}
       </main>
       {selected && <EmployeeModal key={selected.id} employee={selected} onClose={close}
         onChanged={()=>setRevision(n=>n+1)} onUnauthorized={onUnauthorized}/>}

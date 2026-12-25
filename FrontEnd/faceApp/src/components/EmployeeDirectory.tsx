@@ -14,8 +14,8 @@ type ImportResult={
   omittedRows:Array<{row:number;reason:string}>;
 };
 
-export function EmployeeDirectory({revision,onEmployee,onUnauthorized}:{
-  revision:number;onEmployee:(employee:Employee)=>void;onUnauthorized:()=>void;
+export function EmployeeDirectory({actorId,revision,onEmployee,onUnauthorized}:{
+  actorId:number;revision:number;onEmployee:(employee:Employee)=>void;onUnauthorized:()=>void;
 }) {
   const [mode,setMode]=useState<'directory'|'diagnostics'>('directory');
   const [filter,setFilter]=useState({search:'',active:'all',sort:'name',page:1});
@@ -83,7 +83,7 @@ export function EmployeeDirectory({revision,onEmployee,onUnauthorized}:{
         onClick={()=>setMode('diagnostics')}>Diagnóstico de sincronización</button>
     </div>
     {mode==='diagnostics' ? <FaceDiagnostics key={revision} onUnauthorized={onUnauthorized} revision={revision}/> : <>
-      <ManualCheckIn onRecorded={reload} onUnauthorized={onUnauthorized}/>
+      <ManualCheckIn key={actorId} actorId={actorId} onRecorded={reload} onUnauthorized={onUnauthorized}/>
       <AddManually onUnauthorized={onUnauthorized} onEmployeeCreated={reload} showEmployeeList={false}/>
       <section className="dashboard-panel employee-table-panel" aria-label="Directorio de empleados">
         <div className="panel-heading">

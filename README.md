@@ -664,7 +664,12 @@ referencias, el actor, los intentos y el último error operativo.
 - Los fichajes con cámara mantienen su clave por terminal e intención; la
   marcación manual la mantiene por administrador, empleado y motivo. Repetir
   por pérdida de respuesta no genera otra asistencia; una marcación nueva usa
-  una clave nueva. No cambia la política laboral para ingresos repetidos.
+  una clave nueva. El reintento autorizado confirma un evento existente aunque
+  el empleado haya sido desactivado; una clave nueva sigue requiriendo un
+  empleado activo. El endpoint `POST /admin/checkins/manual/recoverable`
+  exige que `actorId` coincida con el administrador de la sesión, sin reutilizar
+  una intención de otra cuenta. Se conserva el endpoint anterior para clientes
+  existentes. No cambia la política laboral para ingresos repetidos.
 
 ### Reportes de asistencia
 
