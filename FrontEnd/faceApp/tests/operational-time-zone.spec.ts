@@ -32,12 +32,13 @@ test('reportes, directorio, ficha, auditoría y terminal usan la zona de sede pe
     sessionExpiresAt:second,lastUsedAt:first,revokedAt:null,pairingExpiresAt:null,createdAt:spring}]}));
 
   await page.goto('/admin/charts');
-  await expect(page.getByText('Zona horaria de sede: Europe/Dublin',{exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Filtros de asistencia'})).toContainText('Europe/Dublin');
   expect(await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('America/Los_Angeles');
   await expect(page.locator('.recent-list')).toContainText(firstLocal);
   await expect(page.locator('.recent-list')).toContainText(secondLocal);
   await page.locator('.activity-chart').getByRole('button',{name:/Persona zona sintética/}).click();
   const modal=page.getByRole('dialog',{name:employee.displayName});
+  await expect(modal).toContainText('Zona horaria de sede: Europe/Dublin');
   await expect(modal).toContainText(firstLocal);
   await expect(modal).toContainText(secondLocal);
   await expect(modal).toContainText(springLocal);
@@ -47,6 +48,7 @@ test('reportes, directorio, ficha, auditoría y terminal usan la zona de sede pe
   await modal.getByRole('button',{name:'Cerrar',exact:true}).click();
   await page.getByRole('navigation',{name:'Administración'}).getByRole('button',{name:/Empleados/}).click();
   const directory=page.getByRole('region',{name:'Directorio de empleados'});
+  await expect(page.getByText('Zona horaria de sede: Europe/Dublin',{exact:true})).toBeVisible();
   await expect(directory).toContainText(firstLocal);
   await expect(directory).toContainText(springLocal);
   await directory.getByRole('button',{name:employee.displayName}).click();
@@ -54,8 +56,8 @@ test('reportes, directorio, ficha, auditoría y terminal usan la zona de sede pe
   await modal.getByRole('button',{name:'Cerrar',exact:true}).click();
   await page.getByRole('navigation',{name:'Administración'}).getByRole('button',{name:/Terminales/}).click();
   const row=page.getByRole('row').filter({hasText:'Terminal de prueba'});
-  await expect(row).toContainText(firstLocal);
-  await expect(row).toContainText(secondLocal);
+  await expect(row).toContainText('25/10/2026, 01:30:00 GMT+1');
+  await expect(row).toContainText('25/10/2026, 01:30:00 GMT+0');
 });
 
 test('la zona no confirmada muestra UTC provisional y permite reintentar sin inventar una zona local',async({page})=>{
@@ -85,7 +87,7 @@ test.describe('bienvenida con cámara sintética',()=>{
     await page.goto('/');
     await page.getByRole('button',{name:'Registrar ingreso',exact:true}).click();
     await expect(page.getByText('¡Hola, Prueba!')).toBeVisible();
-    await expect(page.locator('.welcome-time time')).toHaveText(firstLocal);
+    await expect(page.locator('.welcome-time time')).toHaveText('25/10/2026, 01:30:00 GMT+1');
     await expect(page.getByText('Zona horaria de sede: Europe/Dublin',{exact:true})).toBeVisible();
   });
 });

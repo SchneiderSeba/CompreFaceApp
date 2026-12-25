@@ -31,7 +31,7 @@ export function Welcome({ recognition, onFinish, timeZone }: {
         <h1>{recognition.firstName ? `¡Hola, ${recognition.firstName}!` : 'Registro confirmado'}</h1>
         {Number.isFinite(date.getTime()) && (
           <p className="welcome-time"><time dateTime={date.toISOString()}>
-            {formatDateTime(recognition.occurredAt,timeZone)}
+            {formatDateTime(recognition.occurredAt,timeZone,'Sin registros',true)}
           </time><br/><small>{zoneLabel(timeZone)}</small></p>
         )}
         <p>Referencia: {recognition.eventRef}</p>

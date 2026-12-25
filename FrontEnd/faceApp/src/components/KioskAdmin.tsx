@@ -136,7 +136,7 @@ export function KioskAdmin({ timeZone, onUnauthorized }: { timeZone: string | nu
         <label>Etiqueta de la terminal <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60} required /></label>
         <button type="submit" className="primary-action" disabled={busy || !label.trim()}>Generar código</button>
       </form>
-      {pairing && <p role="status">Código de un solo uso: <strong>{pairing.pairingCode}</strong> · vence: {formatDateTime(pairing.expiresAt,timeZone)}.
+      {pairing && <p role="status">Código de un solo uso: <strong>{pairing.pairingCode}</strong> · vence: {formatDateTime(pairing.expiresAt,timeZone,'Sin registros',true)}.
         <button type="button" className="secondary-action" onClick={() => setPairing(null)}>Ocultar</button></p>}
       {message && <p role="status">{message}</p>}
       <button type="button" className="secondary-action" onClick={() => void load()} disabled={checking || busy}>Actualizar estados</button>
@@ -148,9 +148,9 @@ export function KioskAdmin({ timeZone, onUnauthorized }: { timeZone: string | nu
           <tbody>{kiosks.map((kiosk) => <tr key={kiosk.id}>
             <td>{kiosk.label}</td><td>{statusLabels[kiosk.status] ?? 'No confirmado'}</td>
             <td>{(kiosk.sessionExpiresAt || kiosk.pairingExpiresAt)
-              ? formatDateTime(kiosk.sessionExpiresAt || kiosk.pairingExpiresAt,timeZone)
+              ? formatDateTime(kiosk.sessionExpiresAt || kiosk.pairingExpiresAt,timeZone,'Sin registros',true)
               : '—'}</td>
-            <td>{formatDateTime(kiosk.lastUsedAt,timeZone,'Sin uso registrado')}</td>
+            <td>{formatDateTime(kiosk.lastUsedAt,timeZone,'Sin uso registrado',true)}</td>
             <td>
               {(kiosk.status === 'expired' || kiosk.status === 'pending') &&
                 <button type="button" className="secondary-action" disabled={busy || listError}

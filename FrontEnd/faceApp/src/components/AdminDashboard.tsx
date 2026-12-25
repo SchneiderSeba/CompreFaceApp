@@ -79,7 +79,7 @@ export function AdminDashboard({user,timeZone,onRetryTimeZone,section,onNavigate
           </div>
         </header>
 
-        <p className="report-note">{zoneLabel(timeZone)} {!timeZone && <button type="button" className="secondary-action" onClick={onRetryTimeZone}>Reintentar zona horaria</button>}</p>
+        {section!=='charts' && <p className="report-note">{zoneLabel(timeZone)} {!timeZone && <button type="button" className="secondary-action" onClick={onRetryTimeZone}>Reintentar zona horaria</button>}</p>}
         {logoutError && <p role="alert" className="admin-state admin-state--error">{logoutError}</p>}
         {error && <p role="alert" className="admin-state admin-state--error">{error}</p>}
         {section==='kiosks' && <KioskAdmin timeZone={timeZone} onUnauthorized={onUnauthorized}/>}
