@@ -767,3 +767,11 @@ de la FK y la creación de índices; evitar mezclar escritores de versiones dist
   envío, tiempos de servidor y render de la bienvenida. Comparar con
   `VITE_UI_PARTICLES=false` en la tablet más lenta; no reducir dimensiones de la captura sin probar
   la calidad. Registrar solo tiempos agregados, sin imágenes ni nombres.
+
+### Presupuesto de autenticación administrativa
+
+El login ejecuta una derivación scrypt también si el usuario no existe o su hash no es válido; no puede autenticar contra la referencia ficticia. La respuesta de credenciales inválidas no distingue cuentas. Los presupuestos por combinación IP/identidad (5/15 min), IP compartida (40/15 min), identidad normalizada (20/15 min), proceso (120/min) y 4 verificaciones simultáneas son independientes del resultado; los contadores son acotados, efímeros y se identifican mediante HMAC sin escribir credenciales o identidades en logs. Un login exitoso limpia únicamente su combinación e identidad; no reinicia IP/global. Una solicitud rechazada recibe Retry-After. En despliegues con varias réplicas estas cuotas son por proceso; usar límites globales en el proxy o almacenamiento compartido antes de escalar. No configures TRUST_PROXY_HOPS si no conocés exactamente el número de proxies confiables.
+
+### Límites del CSV de asistencia
+
+Las exportaciones conservan una instantánea coherente y usan escritura asíncrona a un archivo temporal privado y desvinculado; no se devuelve un CSV parcial exitoso si se supera el presupuesto. Límite: 20.000 filas, 16 MiB de CSV, 30 segundos de preparación (comprobados entre consultas/escrituras), dos exportaciones simultáneas. PostgreSQL mantiene una instantánea repeatable read y timeout por consulta; SQLite de archivo abre una conexión separada de solo lectura (WAL) para no retener la transacción de escritura compartida. SQLite en memoria (desarrollo/pruebas) materializa una instantánea acotada antes de escribir. Si se supera el límite, reducir el rango de fechas o filtrar por empleado; no se cambia el histórico ni se ocultan filas de un CSV exitoso. No se guarda ningún archivo de exportación con nombre al finalizar.

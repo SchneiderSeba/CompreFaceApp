@@ -2,7 +2,7 @@ import { hashPassword, verifyPassword } from './src/admin-password.js';
 import { migrateSqlite } from './src/sqlite-migrations.js';
 import { assertAttendanceScores, attendanceRuleVersion, auditView } from './src/data-integrity.js';
 import 'dotenv/config';
-import { createReportStore } from './src/report-store.js';
+import { createReportStore, MAX_EXPORT_BYTES, exportTooLarge } from './src/report-store.js';
 import { reportConfiguration } from './src/report-period.js';
 import { createFaceOperationStore, faceOperationSchema, legacyReferenceSchema } from './src/face-operation-store.js';
 import { AppError } from './src/http-errors.js';
@@ -467,7 +467,31 @@ export const attendanceReports = createReportStore(work => {
     database.exec('COMMIT');
     return step.value;
   } catch (error) { database.exec('ROLLBACK'); throw error; }
-},'sqlite');
+},'sqlite',async work=>{
+  // WAL permits a separate read-only snapshot while requests keep using the
+  // main connection. Never hold an async transaction on the shared connection.
+  const memory=configuredPath===':memory:';
+  const reader=memory?database:new DatabaseSync(configuredPath,{readOnly:true});
+  const pages=[];let result,bufferedBytes=0;
+  try {
+    reader.exec('BEGIN');
+    const job=work();let step=job.next();
+    while(!step.done){
+      if(step.value.writePage){
+        if(memory){ // bounded in-memory test/dev database; commit before yielding I/O
+          bufferedBytes+=Buffer.byteLength(JSON.stringify(step.value.rows));
+          if(bufferedBytes>MAX_EXPORT_BYTES)throw exportTooLarge();
+          pages.push(step.value);
+        }else await step.value.writePage(step.value.rows);
+        step=job.next();
+      }else step=job.next(reader.prepare(step.value.sql).all(...step.value.args));
+    }
+    reader.exec('COMMIT');result=step.value;
+  }catch(error){reader.exec('ROLLBACK');throw error;}
+  finally{if(!memory)reader.close();}
+  for(const page of pages)await page.writePage(page.rows);
+  return result;
+});
 
 export function closeDatabase() {
   database.close();
