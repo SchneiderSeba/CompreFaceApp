@@ -32,7 +32,6 @@ import {
   voidCheckIn,
   setEmployeeActive,
   updateEmployee,
-  verifyPassword,
   databaseDriver, kioskStore, createManualCheckIn
 } from './database-provider.js';
 import { getSessionToken, isAdminEnabled, requireAdmin, SESSION_COOKIE } from './auth.js';
@@ -43,6 +42,7 @@ import { decideAttendance } from './attendanceDecision.js';
 import { MAX_IMAGE_JSON_BYTES, validateImage } from './src/image-policy.js';
 import { importEmployeeCsv, MAX_EMPLOYEE_CSV_JSON_BYTES } from './src/employee-csv.js';
 import { sendReportCsv } from './src/report-export.js';
+import { createLoginPolicy, verifyAdminCredential } from './src/login-policy.js';
 import { reportConfiguration } from './src/report-period.js';
 import { SESSION_MAX_MS, validKioskId } from './src/kiosk-store.js';
 import {
@@ -98,7 +98,7 @@ function jsonOnly(req, _res, next) {
 }
 const imageSlots = concurrencyGate(3);
 let importRunning=false;
-const loginAttempts = boundedCounters({ limit: 5, windowMs: 15 * 60_000 });
+const loginPolicy = createLoginPolicy();
 const pairingAttempts = boundedCounters({ limit: 12, windowMs: 10 * 60_000 });
 const ipCaptures = boundedCounters({ limit: 120, windowMs: 60_000 });
 const kioskCaptures = boundedCounters({ limit: 25, windowMs: 60_000 });
@@ -170,22 +170,32 @@ app.post(['/admin/checkins/manual', '/admin/checkins/manual/recoverable'], requi
   res.status(201).json({ status: 'recorded', occurredAt: result.checkedInAt, eventRef: result.eventRef });
 });
 
-app.post('/api/auth/login', quota(loginAttempts, requestKey), jsonOnly, smallJson, async (req, res) => {
+app.post('/api/auth/login', jsonOnly, smallJson, async (req, res) => {
   if (!isAdminEnabled()) {
     return res.status(503).json({ error: 'El acceso administrativo no está configurado' });
   }
   const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const admin = username && username.length <= 120 && password.length <= 512
-    ? await findAdminByUsername(username) : null;
-  if (!admin || !(await verifyPassword(password,admin.password_hash))) {
+  // Malformed inputs have no account-dependent path. Bound password bytes before scrypt.
+  if (!username || username.length > 120 || password.length > 512) {
     return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
   }
-  loginAttempts.clear(requestKey(req));
-  const session = await createSession(admin.id,admin.password_hash);
-  if (!session) return res.status(503).json({ error: 'El acceso administrativo no está disponible.' });
-  setProtectedCookie(res, SESSION_COOKIE, session.token, session.maxAgeSeconds);
-  res.json({ user: { id: admin.id, username: admin.username, displayName: admin.display_name, role: admin.role } });
+  const slot = loginPolicy.begin(requestKey(req),username);
+  if (slot.retryAfter) {
+    res.set('Retry-After',String(slot.retryAfter));
+    throw new AppError('RATE_LIMIT','Demasiadas solicitudes. Intentá nuevamente en unos minutos.',429);
+  }
+  try {
+    const admin = await findAdminByUsername(username);
+    if (!(await verifyAdminCredential(password,admin))) {
+      return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+    }
+    loginPolicy.success(requestKey(req),username);
+    const session = await createSession(admin.id,admin.password_hash);
+    if (!session) return res.status(503).json({ error: 'El acceso administrativo no está disponible.' });
+    setProtectedCookie(res, SESSION_COOKIE, session.token, session.maxAgeSeconds);
+    res.json({ user: { id: admin.id, username: admin.username, displayName: admin.display_name, role: admin.role } });
+  } finally { slot.release(); }
 });
 
 app.get('/api/auth/me', async (req, res) => {
