@@ -209,6 +209,51 @@ test('allows admins to inspect and reassign facial subjects', async () => {
   assert.equal((await response.json()).employee.comprefaceSubject, 'Sebastian');
 });
 
+test('inventories displaced legacy facial metadata, reviews without deleting and audits shared legacy links', async () => {
+  const path=baseUrl+'/api/admin/legacy-face-references?page=1&pageSize=20';
+  assert.equal((await fetch(path)).status,401);
+  const list=await fetch(path,{headers:{cookie:adminCookie}});
+  assert.equal(list.status,200);
+  assert.match(list.headers.get('cache-control'),/no-store/);
+  const row=(await list.json()).references.find(item=>item.subject==='employee_EMP-TEST');
+  assert.equal(row.imageId,'test-image');
+  assert.equal(row.status,'pending');
+  assert.equal(row.employeeId,1);
+  const review=async()=>{
+    const response=await fetch(baseUrl+'/api/admin/legacy-face-references/'+row.id+'/review',{method:'POST',headers:write(adminCookie)});
+    assert.equal(response.status,200);
+    return (await response.json()).reference;
+  };
+  remoteFaces.set(row.subject,row.imageId);
+  let legacyDb;
+  const pgURL=process.env.CF_TEST_API_DATABASE_URL;
+  const change=async(sql,params)=>{
+    let n=0;
+    return pgURL ? legacyDb.query(sql.replace(/\?/g,()=>'$'+(++n)),params) : legacyDb.prepare(sql).run(...params);
+  };
+  try {
+    assert.equal((await review()).status,'present');
+    assert.equal(remoteFaces.get(row.subject),row.imageId);
+    legacyDb=pgURL?new (await import('pg')).default.Pool({connectionString:pgURL}):new DatabaseSync(apiSqlite);
+    await change('INSERT INTO users(display_name,employee_code,role,compreface_subject,compreface_image_id) VALUES (?,?,?,?,?)',
+      ['Legacy synthetic','REVIEW-LEGACY','employee',row.subject,row.imageId]);
+    assert.equal((await review()).status,'linked');
+    assert.equal(remoteFaces.get(row.subject),row.imageId);
+    await change('DELETE FROM users WHERE employee_code=?',['REVIEW-LEGACY']);
+    remoteFaces.delete(row.subject); // Only the synthetic engine fixture changes here.
+    assert.equal((await review()).status,'subject_empty');
+    const audit=await (await fetch(baseUrl+'/api/admin/audit-log?employeeId=1',{headers:{cookie:adminCookie}})).json();
+    const event=audit.audit.find(item=>item.action==='employee.legacy_face_reviewed');
+    assert.equal(event.details.reviewId,row.id);
+    assert.equal(event.details.outcome,'subject_empty');
+    assert.equal(event.details.subject,undefined);
+    assert.equal(event.details.imageId,undefined);
+  }finally{
+    remoteFaces.delete(row.subject);
+    if(legacyDb){await change('DELETE FROM users WHERE employee_code=?',['REVIEW-LEGACY']);pgURL?await legacyDb.end():legacyDb.close();}
+  }
+});
+
 test('refreshes an active admin session', async () => {
   const response = await fetch(`${baseUrl}/api/auth/refresh`, {
     method: 'POST', headers: write(adminCookie)

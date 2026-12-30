@@ -4,7 +4,7 @@ import { assertAttendanceScores, attendanceRuleVersion, auditView } from './src/
 import 'dotenv/config';
 import { createReportStore } from './src/report-store.js';
 import { reportConfiguration } from './src/report-period.js';
-import { createFaceOperationStore, faceOperationSchema } from './src/face-operation-store.js';
+import { createFaceOperationStore, faceOperationSchema, legacyReferenceSchema } from './src/face-operation-store.js';
 import { AppError } from './src/http-errors.js';
 import { createKioskStore } from './src/kiosk-store.js';
 import {
@@ -342,6 +342,7 @@ function attendanceTransaction(work) {
 }
 
 database.exec(faceOperationSchema);
+database.exec(legacyReferenceSchema);
 
 export const faceOperationStore = createFaceOperationStore((work) => attendanceTransaction(() => {
   const job = work();

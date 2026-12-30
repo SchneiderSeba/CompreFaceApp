@@ -661,6 +661,7 @@ referencias, el actor, los intentos y el último error operativo.
   respuesta de inexistencia como éxito. Nunca borra la imagen recién confirmada.
 - Cambiar manualmente el sujeto sin ID elimina el vínculo local, no una imagen
   remota. Solo un par verificado permite fichar; la reasignación queda auditada.
+- **Referencias faciales históricas:** cada desplazamiento manual conserva sujeto/ID y empleado anterior en un inventario paginado, administrado desde Diagnóstico. La revisión consulta únicamente metadatos del motor, comprueba los vínculos modernos, heredados y operaciones pendientes, y registra resultado/actor/fecha en auditoría. Una ausencia bajo un sujeto no demuestra borrado global. No hay borrado automático de referencias inventariadas o vinculadas a usuarios heredados; la limpieza queda bloqueada para revisión humana. La tabla aditiva se crea en SQLite y PostgreSQL sin alterar los vínculos existentes. El importador SQLite → PostgreSQL se detiene si detecta un inventario histórico para evitar perderlo separándolo de su auditoría.
 - Los fichajes con cámara mantienen su clave por terminal e intención; la
   marcación manual la mantiene por administrador, empleado y motivo. Repetir
   por pérdida de respuesta no genera otra asistencia; una marcación nueva usa

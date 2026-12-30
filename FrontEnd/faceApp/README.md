@@ -169,3 +169,6 @@ hace falta iniciar el backend ni usar cuentas o datos reales.
 
 ## Validación automatizada
 En pull requests y pushes a main, el job Frontend / Chromium de GitHub Actions instala las dependencias con Node 22 y `npm ci`, ejecuta `npm run lint`, `npm run build` y `npm run test:browser`. Playwright levanta el frontend local en loopback con partículas desactivadas y respuestas sintéticas; no usa la API de producción ni fotografías reales. Para repetirlo localmente: `npx playwright install chromium` y los mismos comandos.
+
+## Diagnóstico facial: referencias históricas
+El inventario se abre bajo Diagnóstico y permite revisar referencias desplazadas con metadatos, sin cargar imágenes ni eliminar vínculos. La acción registra el resultado en el backend y conserva la lista paginada.

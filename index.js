@@ -38,7 +38,7 @@ import {
 import { getSessionToken, isAdminEnabled, requireAdmin, SESSION_COOKIE } from './auth.js';
 import { AppError, ERROR_CODES, sendError } from './src/http-errors.js';
 import { isUniqueViolation, parseEmployeeFilters, parseEmployeeInput, parseFaceLink, parsePositiveId } from './src/validators.js';
-import { abandonFaceOperation, applyFaceOperation, listFaceOperations, requestKey as requireOperationKey, retryFaceOperation, verifyEmployeeFace } from './src/face-operations.js';
+import { abandonFaceOperation, applyFaceOperation, listFaceOperations, listLegacyReferences, reviewLegacyReference, requestKey as requireOperationKey, retryFaceOperation, verifyEmployeeFace } from './src/face-operations.js';
 import { decideAttendance } from './attendanceDecision.js';
 import { MAX_IMAGE_JSON_BYTES, validateImage } from './src/image-policy.js';
 import { importEmployeeCsv, MAX_EMPLOYEE_CSV_JSON_BYTES } from './src/employee-csv.js';
@@ -327,6 +327,14 @@ app.get('/api/admin/face-diagnostics', requireAdmin, async (req, res) => {
     return res.set('Cache-Control','private, no-store').json({...metadata,diagnostics,operations});
   }
   res.set('Cache-Control','private, no-store').json({diagnostics:data,operations});
+});
+app.get('/api/admin/legacy-face-references', requireAdmin, async (req,res)=>{
+  const {page,pageSize}=parseEmployeeFilters(req.query);
+  res.set('Cache-Control','private, no-store').json(await listLegacyReferences(page,pageSize));
+});
+app.post('/api/admin/legacy-face-references/:id/review', requireAdmin, async(req,res)=>{
+  if(!/^[a-f0-9-]{36}$/.test(req.params.id))throw new AppError('INVALID_INPUT','Referencia inválida.',400);
+  res.set('Cache-Control','private, no-store').json({reference:await reviewLegacyReference(req.params.id,req.user.id)});
 });
 app.get('/api/admin/face-diagnostics/:id/verification', requireAdmin, async (req, res) => {
   const id = parsePositiveId(req.params.id, 'El empleado');

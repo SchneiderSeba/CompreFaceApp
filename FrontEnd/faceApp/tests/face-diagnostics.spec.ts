@@ -71,3 +71,21 @@ test('la primera carga fallida no muestra una página confirmada', async ({ page
   await expect(page.getByText('Página 1 de 2')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Empleado de prueba 1' })).toBeVisible();
 });
+
+test('revisa una referencia histórica conservada sin ofrecer borrado de la imagen', async ({page})=>{
+  await page.route('**/csrf-token',route=>route.fulfill({json:{csrfToken:'test-token'}}));
+  const reference={id:'synthetic-review',employeeId:1,subject:'old-synthetic-subject',imageId:'old-synthetic-image',status:'pending',displacedAt:'2026-12-30T00:00:00Z',reviewedAt:null};
+  await page.route('**/api/admin/face-diagnostics?**',route=>route.fulfill({json:result(1)}));
+  await page.route('**/api/admin/legacy-face-references?**',route=>route.fulfill({json:{page:1,total:1,references:[reference]}}));
+  await page.route('**/api/admin/legacy-face-references/synthetic-review/review',route=>{
+    expect(route.request().method()).toBe('POST');
+    return route.fulfill({json:{reference:{...reference,status:'linked'}}});
+  });
+  await openDiagnostics(page);
+  await page.getByRole('button',{name:'Ver inventario de referencias'}).click();
+  await expect(page.getByText('old-synthetic-image')).toBeVisible();
+  await expect(page.getByText('Pendiente de revisión')).toBeVisible();
+  await page.getByRole('button',{name:'Revisar referencia'}).click();
+  await expect(page.getByText('Aún vinculada localmente')).toBeVisible();
+  await expect(page.getByText('Revisión registrada. No se eliminó ninguna imagen.')).toBeVisible();
+});

@@ -7,13 +7,14 @@ type Entry = {
   action: string;
   actor: { id: number; displayName: string | null } | null;
   createdAt: string;
-  details: { reason?: string; eventId?: number; checkedInAt?: string; fields?: string[] };
+  details: { reason?: string; eventId?: number; checkedInAt?: string; fields?: string[]; outcome?: string };
 };
 const actions: Record<string,string> = {
   'employee.created':'Alta de ficha', 'employee.updated':'Edición de ficha',
   'employee.deactivated':'Baja lógica', 'employee.reactivated':'Reactivación',
   'employee.face_removed':'Rostro eliminado', 'employee.face_reassigned':'Vínculo facial reasignado',
   'employee.face_attached':'Rostro registrado', 'employee.face_replaced':'Rostro reemplazado',
+  'employee.legacy_face_reviewed':'Referencia facial histórica revisada',
   'employee.face_operation_abandoned':'Operación facial descartada',
   'employee.manual_check_in':'Marcación manual', 'employee.check_in_voided':'Marcación anulada'
 };
@@ -45,6 +46,7 @@ export function EmployeeAudit({ employeeId, timeZone, onUnauthorized }: {employe
           <strong>{actions[item.action] || 'Cambio registrado'}</strong>
           <small>{formatDateTime(item.createdAt,timeZone)} · {item.actor ? item.actor.displayName || 'Cuenta #'+item.actor.id : 'Sin actor registrado'}</small>
           {item.details.checkedInAt && <small>Original #{item.details.eventId}: {formatDateTime(item.details.checkedInAt,timeZone)}</small>}
+          {item.details.outcome && <small>Resultado: {({linked:'Vínculo local existente',present:'Presente en el motor',subject_empty:'Sujeto sin imágenes',ambiguous:'Resultado ambiguo'} as Record<string,string>)[item.details.outcome] || 'Revisión registrada'}</small>}
           {item.details.reason && <span>Motivo: {item.details.reason}</span>}
           {!!item.details.fields?.length && <small>Campos modificados: {item.details.fields.join(', ')}</small>}
         </li>)}
