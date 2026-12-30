@@ -810,3 +810,38 @@ test('validates full employee IDs, page filters and normalized edit inputs', asy
   assert.equal(diagnostic.diagnostics.length,1);
   assert.ok(diagnostic.total>=1);
 });
+
+test('CSV snapshot yields between pages and rejects an over-budget report before HTTP 200',async()=>{
+  const provider=await import('../database-provider.js');
+  const {MAX_EXPORT_ROWS}=await import('../src/report-store.js');
+  const staff=await provider.createEmployee({displayName:'CSV Fixture',employeeCode:'CSV-BUDGET',comprefaceSubject:'local_CSV_BUDGET',comprefaceImageId:null});
+  const pgURL=process.env.CF_TEST_API_DATABASE_URL;
+  const db=pgURL?new (await import('pg')).default.Pool({connectionString:pgURL}):new DatabaseSync(apiSqlite);
+  const cut='2026-04-04T12:00:00.000Z';
+  const bulk=async n=>pgURL
+    ? db.query('INSERT INTO check_ins(empleado_id,checked_in_at,method) SELECT $1,$2,\'manual\' FROM generate_series(1,$3::int)',[staff.id,cut,n])
+    : db.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO check_ins(empleado_id,checked_in_at,method) SELECT ?,?,'manual' FROM n").run(n,staff.id,cut);
+  try{
+    await bulk(1000);
+    let release,first;
+    const reached=new Promise(resolve=>{first=resolve;});
+    const pause=new Promise(resolve=>{release=resolve;});
+    let pageCount=0,rows=0;
+    const report=provider.exportCheckIns({period:'range',from:'2026-04-04',to:'2026-04-04',employeeId:staff.id},async page=>{
+      rows+=page.length;pageCount++;
+      if(pageCount===1){first();await pause;}
+    });
+    try{
+      await reached;
+      // A new attendance write and ordinary HTTP request complete while export
+      // is paused at a page boundary. That write must not appear in the snapshot.
+      await bulk(1);
+      const health=await fetch(baseUrl+'/api/auth/me',{headers:{cookie:adminCookie}});
+      assert.equal(health.status,200);
+    }finally{release();}
+    assert.equal((await report).total,1000);assert.equal(rows,1000);assert.equal(pageCount,4);
+    await bulk(MAX_EXPORT_ROWS-1000);
+    const response=await fetch(baseUrl+'/api/admin/reports/daily.csv?period=range&from=2026-04-04&to=2026-04-04&employeeId='+staff.id,{headers:{cookie:adminCookie}});
+    assert.equal(response.status,413);assert.equal((await response.json()).code,'REPORT_EXPORT_TOO_LARGE');
+  }finally{if(pgURL)await db.end();else db.close();}
+});

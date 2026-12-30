@@ -19,3 +19,5 @@ La prueba HTTP de `tests/api.test.js` verifica la misma respuesta después de la
 
 ## Zona operativa
 La API prueba el origen de la zona y la respuesta sin caché. Chromium emula un navegador en Los Ángeles con sede en Dublín: compara el mismo instante en reportes, directorio, ficha, auditoría y terminales, incluyendo el cambio de hora de otoño y recuperación de una consulta de zona fallida.
+
+La prueba HTTP de presupuesto CSV genera filas sintéticas para exigir respuesta 413 sin descarga parcial y coordina una escritura de asistencia y una petición autenticada durante la pausa entre páginas, comprobando que la instantánea no incorpore cambios posteriores. Se ejecuta en SQLite y en el PostgreSQL de CI, nunca sobre producción.

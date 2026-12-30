@@ -766,3 +766,7 @@ de la FK y la creación de índices; evitar mezclar escritores de versiones dist
   envío, tiempos de servidor y render de la bienvenida. Comparar con
   `VITE_UI_PARTICLES=false` en la tablet más lenta; no reducir dimensiones de la captura sin probar
   la calidad. Registrar solo tiempos agregados, sin imágenes ni nombres.
+
+### Límites del CSV de asistencia
+
+Las exportaciones conservan una instantánea coherente y usan escritura asíncrona a un archivo temporal privado y desvinculado; no se devuelve un CSV parcial exitoso si se supera el presupuesto. Límite: 20.000 filas, 16 MiB de CSV, 30 segundos de preparación (comprobados entre consultas/escrituras), dos exportaciones simultáneas. PostgreSQL mantiene una instantánea repeatable read y timeout por consulta; SQLite de archivo abre una conexión separada de solo lectura (WAL) para no retener la transacción de escritura compartida. SQLite en memoria (desarrollo/pruebas) materializa una instantánea acotada antes de escribir. Si se supera el límite, reducir el rango de fechas o filtrar por empleado; no se cambia el histórico ni se ocultan filas de un CSV exitoso. No se guarda ningún archivo de exportación con nombre al finalizar.
