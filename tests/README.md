@@ -11,6 +11,9 @@ Desde la raíz, `node --test tests/recovery-safety.test.js` prueba el CLI con ej
 La integración de salud del backend se omite por defecto. Con `RUN_INTEGRATION_TESTS=true` requiere `INTEGRATION_BACKEND_URL` explícita, en loopback. Ejecute únicamente con backend, CompreFace y PostgreSQL aislados de producción. No use túneles a producción. Vea el procedimiento de recuperación del README raíz.
 
 
+## Referencias faciales históricas
+La prueba HTTP de `tests/api.test.js` verifica inventario, permisos, revisión de metadatos sin borrado remoto y auditoría con datos sintéticos en SQLite y PostgreSQL. Playwright prueba el panel de revisión.
+
 ## Terminales
 `node --test tests/kiosk-store.test.js` usa un reloj simulado para comprobar el límite exacto de vencimiento, renovación y revocación en SQLite sin secretos en listados. `tests/api.test.js` verifica permisos, CSRF, estado y renovación en las rutas reales con datos sintéticos, tanto con SQLite como con el PostgreSQL de prueba configurado. El frontend prueba la vista de terminales con Playwright y API simulada.
 
@@ -19,3 +22,7 @@ La prueba HTTP de `tests/api.test.js` verifica la misma respuesta después de la
 
 ## Zona operativa
 La API prueba el origen de la zona y la respuesta sin caché. Chromium emula un navegador en Los Ángeles con sede en Dublín: compara el mismo instante en reportes, directorio, ficha, auditoría y terminales, incluyendo el cambio de hora de otoño y recuperación de una consulta de zona fallida.
+
+`tests/login-policy.test.js` comprueba derivación con hash ficticio, límites por identidad/IP/global, capacidad concurrente y expiración con datos sintéticos. La API sigue verificando la autorización y CSRF en las pruebas HTTP.
+
+La prueba HTTP de presupuesto CSV genera filas sintéticas para exigir respuesta 413 sin descarga parcial y coordina una escritura de asistencia y una petición autenticada durante la pausa entre páginas, comprobando que la instantánea no incorpore cambios posteriores. Se ejecuta en SQLite y en el PostgreSQL de CI, nunca sobre producción.

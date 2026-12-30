@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { faceOperationSchema } from './face-operation-store.js';
+import { faceOperationSchema, legacyReferenceSchema } from './face-operation-store.js';
 
 export async function migratePostgres(client, legacyDatabasePath) {
   await client.query('SELECT pg_advisory_xact_lock(1178682181, 1802072180)');
@@ -170,7 +170,8 @@ async function applySchemaMigrations(client) {
         FROM users u WHERE role='employee'
       `);
       return {legacyUsers:{matching:legacyUsers.matching,requiresReview:legacyUsers.total-legacyUsers.matching}};
-    }]
+    }],
+    ['schema_v10_legacy_face_review', async client=>{await client.query(legacyReferenceSchema); }]
   ];
   for (const [migrationKey, apply] of migrations) {
     const existing = await client.query('SELECT 1 FROM migration_history WHERE migration_key = $1 LIMIT 1', [migrationKey]);
@@ -200,6 +201,9 @@ async function migrateLegacySqlite(client, legacyDatabasePath) {
     legacy.exec('BEGIN');
     if (sqliteTableExists(legacy,'attendance_voids') && legacy.prepare('SELECT 1 FROM attendance_voids LIMIT 1').get()) {
       throw new Error('La fuente SQLite contiene ajustes de asistencia. Deben migrarse junto con la auditoría mediante un procedimiento validado.');
+    }
+    if (sqliteTableExists(legacy,'legacy_face_references') && legacy.prepare('SELECT 1 FROM legacy_face_references LIMIT 1').get()) {
+      throw new Error('La fuente SQLite contiene referencias faciales históricas. Deben migrarse junto con la auditoría mediante un procedimiento validado.');
     }
     const employees = sqliteTableExists(legacy,'empleados') ? legacy.prepare('SELECT * FROM empleados ORDER BY id').all() : [];
     const marks = sqliteTableExists(legacy,'check_ins') ? legacy.prepare('SELECT * FROM check_ins ORDER BY id').all() : [];

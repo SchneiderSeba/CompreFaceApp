@@ -661,6 +661,7 @@ referencias, el actor, los intentos y el último error operativo.
   respuesta de inexistencia como éxito. Nunca borra la imagen recién confirmada.
 - Cambiar manualmente el sujeto sin ID elimina el vínculo local, no una imagen
   remota. Solo un par verificado permite fichar; la reasignación queda auditada.
+- **Referencias faciales históricas:** cada desplazamiento manual conserva sujeto/ID y empleado anterior en un inventario paginado, administrado desde Diagnóstico. La revisión consulta únicamente metadatos del motor, comprueba los vínculos modernos, heredados y operaciones pendientes, y registra resultado/actor/fecha en auditoría. Una ausencia bajo un sujeto no demuestra borrado global. No hay borrado automático de referencias inventariadas o vinculadas a usuarios heredados; la limpieza queda bloqueada para revisión humana. La tabla aditiva se crea en SQLite y PostgreSQL sin alterar los vínculos existentes. El importador SQLite → PostgreSQL se detiene si detecta un inventario histórico para evitar perderlo separándolo de su auditoría.
 - Los fichajes con cámara mantienen su clave por terminal e intención; la
   marcación manual la mantiene por administrador, empleado y motivo. Repetir
   por pérdida de respuesta no genera otra asistencia; una marcación nueva usa
@@ -766,3 +767,11 @@ de la FK y la creación de índices; evitar mezclar escritores de versiones dist
   envío, tiempos de servidor y render de la bienvenida. Comparar con
   `VITE_UI_PARTICLES=false` en la tablet más lenta; no reducir dimensiones de la captura sin probar
   la calidad. Registrar solo tiempos agregados, sin imágenes ni nombres.
+
+### Presupuesto de autenticación administrativa
+
+El login ejecuta una derivación scrypt también si el usuario no existe o su hash no es válido; no puede autenticar contra la referencia ficticia. La respuesta de credenciales inválidas no distingue cuentas. Los presupuestos por combinación IP/identidad (5/15 min), IP compartida (40/15 min), identidad normalizada (20/15 min), proceso (120/min) y 4 verificaciones simultáneas son independientes del resultado; los contadores son acotados, efímeros y se identifican mediante HMAC sin escribir credenciales o identidades en logs. Un login exitoso limpia únicamente su combinación e identidad; no reinicia IP/global. Una solicitud rechazada recibe Retry-After. En despliegues con varias réplicas estas cuotas son por proceso; usar límites globales en el proxy o almacenamiento compartido antes de escalar. No configures TRUST_PROXY_HOPS si no conocés exactamente el número de proxies confiables.
+
+### Límites del CSV de asistencia
+
+Las exportaciones conservan una instantánea coherente y usan escritura asíncrona a un archivo temporal privado y desvinculado; no se devuelve un CSV parcial exitoso si se supera el presupuesto. Límite: 20.000 filas, 16 MiB de CSV, 30 segundos de preparación (comprobados entre consultas/escrituras), dos exportaciones simultáneas. PostgreSQL mantiene una instantánea repeatable read y timeout por consulta; SQLite de archivo abre una conexión separada de solo lectura (WAL) para no retener la transacción de escritura compartida. SQLite en memoria (desarrollo/pruebas) materializa una instantánea acotada antes de escribir. Si se supera el límite, reducir el rango de fechas o filtrar por empleado; no se cambia el histórico ni se ocultan filas de un CSV exitoso. No se guarda ningún archivo de exportación con nombre al finalizar.

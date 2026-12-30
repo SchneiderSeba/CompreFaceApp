@@ -209,6 +209,51 @@ test('allows admins to inspect and reassign facial subjects', async () => {
   assert.equal((await response.json()).employee.comprefaceSubject, 'Sebastian');
 });
 
+test('inventories displaced legacy facial metadata, reviews without deleting and audits shared legacy links', async () => {
+  const path=baseUrl+'/api/admin/legacy-face-references?page=1&pageSize=20';
+  assert.equal((await fetch(path)).status,401);
+  const list=await fetch(path,{headers:{cookie:adminCookie}});
+  assert.equal(list.status,200);
+  assert.match(list.headers.get('cache-control'),/no-store/);
+  const row=(await list.json()).references.find(item=>item.subject==='employee_EMP-TEST');
+  assert.equal(row.imageId,'test-image');
+  assert.equal(row.status,'pending');
+  assert.equal(row.employeeId,1);
+  const review=async()=>{
+    const response=await fetch(baseUrl+'/api/admin/legacy-face-references/'+row.id+'/review',{method:'POST',headers:write(adminCookie)});
+    assert.equal(response.status,200);
+    return (await response.json()).reference;
+  };
+  remoteFaces.set(row.subject,row.imageId);
+  let legacyDb;
+  const pgURL=process.env.CF_TEST_API_DATABASE_URL;
+  const change=async(sql,params)=>{
+    let n=0;
+    return pgURL ? legacyDb.query(sql.replace(/\?/g,()=>'$'+(++n)),params) : legacyDb.prepare(sql).run(...params);
+  };
+  try {
+    assert.equal((await review()).status,'present');
+    assert.equal(remoteFaces.get(row.subject),row.imageId);
+    legacyDb=pgURL?new (await import('pg')).default.Pool({connectionString:pgURL}):new DatabaseSync(apiSqlite);
+    await change('INSERT INTO users(display_name,employee_code,role,compreface_subject,compreface_image_id) VALUES (?,?,?,?,?)',
+      ['Legacy synthetic','REVIEW-LEGACY','employee',row.subject,row.imageId]);
+    assert.equal((await review()).status,'linked');
+    assert.equal(remoteFaces.get(row.subject),row.imageId);
+    await change('DELETE FROM users WHERE employee_code=?',['REVIEW-LEGACY']);
+    remoteFaces.delete(row.subject); // Only the synthetic engine fixture changes here.
+    assert.equal((await review()).status,'subject_empty');
+    const audit=await (await fetch(baseUrl+'/api/admin/audit-log?employeeId=1',{headers:{cookie:adminCookie}})).json();
+    const event=audit.audit.find(item=>item.action==='employee.legacy_face_reviewed');
+    assert.equal(event.details.reviewId,row.id);
+    assert.equal(event.details.outcome,'subject_empty');
+    assert.equal(event.details.subject,undefined);
+    assert.equal(event.details.imageId,undefined);
+  }finally{
+    remoteFaces.delete(row.subject);
+    if(legacyDb){await change('DELETE FROM users WHERE employee_code=?',['REVIEW-LEGACY']);pgURL?await legacyDb.end():legacyDb.close();}
+  }
+});
+
 test('refreshes an active admin session', async () => {
   const response = await fetch(`${baseUrl}/api/auth/refresh`, {
     method: 'POST', headers: write(adminCookie)
@@ -809,4 +854,39 @@ test('validates full employee IDs, page filters and normalized edit inputs', asy
   const diagnostic=await (await fetch(baseUrl+'/api/admin/face-diagnostics?page=1&pageSize=1',auth)).json();
   assert.equal(diagnostic.diagnostics.length,1);
   assert.ok(diagnostic.total>=1);
+});
+
+test('CSV snapshot yields between pages and rejects an over-budget report before HTTP 200',async()=>{
+  const provider=await import('../database-provider.js');
+  const {MAX_EXPORT_ROWS}=await import('../src/report-store.js');
+  const staff=await provider.createEmployee({displayName:'CSV Fixture',employeeCode:'CSV-BUDGET',comprefaceSubject:'local_CSV_BUDGET',comprefaceImageId:null});
+  const pgURL=process.env.CF_TEST_API_DATABASE_URL;
+  const db=pgURL?new (await import('pg')).default.Pool({connectionString:pgURL}):new DatabaseSync(apiSqlite);
+  const cut='2026-04-04T12:00:00.000Z';
+  const bulk=async n=>pgURL
+    ? db.query('INSERT INTO check_ins(empleado_id,checked_in_at,method) SELECT $1,$2,\'manual\' FROM generate_series(1,$3::int)',[staff.id,cut,n])
+    : db.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO check_ins(empleado_id,checked_in_at,method) SELECT ?,?,'manual' FROM n").run(n,staff.id,cut);
+  try{
+    await bulk(1000);
+    let release,first;
+    const reached=new Promise(resolve=>{first=resolve;});
+    const pause=new Promise(resolve=>{release=resolve;});
+    let pageCount=0,rows=0;
+    const report=provider.exportCheckIns({period:'range',from:'2026-04-04',to:'2026-04-04',employeeId:staff.id},async page=>{
+      rows+=page.length;pageCount++;
+      if(pageCount===1){first();await pause;}
+    });
+    try{
+      await reached;
+      // A new attendance write and ordinary HTTP request complete while export
+      // is paused at a page boundary. That write must not appear in the snapshot.
+      await bulk(1);
+      const health=await fetch(baseUrl+'/api/auth/me',{headers:{cookie:adminCookie}});
+      assert.equal(health.status,200);
+    }finally{release();}
+    assert.equal((await report).total,1000);assert.equal(rows,1000);assert.equal(pageCount,4);
+    await bulk(MAX_EXPORT_ROWS-1000);
+    const response=await fetch(baseUrl+'/api/admin/reports/daily.csv?period=range&from=2026-04-04&to=2026-04-04&employeeId='+staff.id,{headers:{cookie:adminCookie}});
+    assert.equal(response.status,413);assert.equal((await response.json()).code,'REPORT_EXPORT_TOO_LARGE');
+  }finally{if(pgURL)await db.end();else db.close();}
 });

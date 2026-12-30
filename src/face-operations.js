@@ -123,3 +123,27 @@ export async function abandonFaceOperation(id, actor) {
   }
   return expose(await store.abandon(id,actor));
 }
+
+
+const legacyView = row => ({id:row.id,employeeId:Number(row.employee_id),subject:row.subject||null,
+  imageId:row.image_id||null,status:row.review_state,displacedAt:new Date(Number(row.displaced_ms)).toISOString(),
+  reviewedAt:row.reviewed_ms==null?null:new Date(Number(row.reviewed_ms)).toISOString()});
+export async function listLegacyReferences(page,pageSize) {
+  const {rows,...metadata}=await store.listLegacy(page,pageSize);
+  return {...metadata,references:rows.map(legacyView)};
+}
+export async function reviewLegacyReference(id,actor) {
+  const row=await store.getLegacy(id);
+  if(!row)throw new AppError('NOT_FOUND','Referencia no encontrada.',404);
+  // Read only the metadata of the former subject, never fetch a picture or
+  // DELETE anything. A missing subject is not proof of global image deletion.
+  let observed='ambiguous';
+  if(row.subject){
+    let remote;
+    try{remote=await inspectFaceSubject(row.subject);}
+    catch{throw new AppError('PROVIDER_UNAVAILABLE','No se pudo consultar al motor.',503,{expose:true});}
+    if(remote.state==='empty') observed='subject_empty';
+    else if(remote.state==='found' && (!row.image_id||remote.imageId===row.image_id)) observed='present';
+  }
+  return legacyView(await store.reviewLegacy({id,actor,observed}));
+}

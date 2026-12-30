@@ -31,6 +31,26 @@ CREATE INDEX IF NOT EXISTS face_operations_pending ON face_operations(state, cha
 CREATE INDEX IF NOT EXISTS face_operations_retired ON face_operations(cleanup_image_id);
 `;
 
+// Legacy references are not proven to belong exclusively to an employee.
+// This journal is separate from auto-cleanup operations and is metadata only.
+export const legacyReferenceSchema = `
+CREATE TABLE IF NOT EXISTS legacy_face_references (
+  id TEXT PRIMARY KEY,
+  employee_id BIGINT NOT NULL REFERENCES empleados(id),
+  displaced_by BIGINT NOT NULL REFERENCES users(id),
+  subject TEXT,
+  image_id TEXT,
+  displaced_ms BIGINT NOT NULL,
+  review_state TEXT NOT NULL DEFAULT 'pending' CHECK (review_state IN ('pending','linked','present','subject_empty','ambiguous')),
+  reviewed_by BIGINT REFERENCES users(id),
+  reviewed_ms BIGINT,
+  CHECK (subject IS NOT NULL OR image_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS legacy_face_references_review ON legacy_face_references(displaced_ms DESC,id DESC);
+CREATE INDEX IF NOT EXISTS legacy_face_references_image ON legacy_face_references(image_id);
+CREATE INDEX IF NOT EXISTS legacy_face_references_subject ON legacy_face_references(subject);
+`;
+
 const q = (sql, ...args) => ({ sql, args });
 const same = (a, b) => String(a ?? '') === String(b ?? '');
 const pending = (op) => new AppError('FACE_OPERATION_PENDING',
@@ -147,6 +167,15 @@ export function createFaceOperationStore(tx) {
         yield q("UPDATE face_operations SET error_code='REFERENCE_STILL_LINKED',changed_ms=? WHERE id=?", Date.now(),id);
         return null;
       }
+      // Never send DELETE for an image flagged by legacy reconciliation,
+      // or a subject known only by its legacy reference. Legacy users may share it.
+      if ((yield q(`SELECT id FROM legacy_face_references WHERE image_id=? OR
+          (image_id IS NULL AND subject=?)`,op.cleanup_image_id,op.previous_subject)).length ||
+          (yield q(`SELECT id FROM users WHERE role='employee' AND (compreface_image_id=? OR
+            (compreface_image_id IS NULL AND compreface_subject=?))`,op.cleanup_image_id,op.previous_subject)).length) {
+        yield q("UPDATE face_operations SET error_code='LEGACY_REFERENCE_REVIEW',changed_ms=? WHERE id=?",Date.now(),id);
+        return null;
+      }
       const [row] = yield q('UPDATE face_operations SET attempts=attempts+1,changed_ms=? WHERE id=? RETURNING *',
         Date.now(),id);
       return row;
@@ -161,6 +190,31 @@ export function createFaceOperationStore(tx) {
       return yield q(`SELECT id,kind,employee_id,state,attempts,changed_ms,error_code FROM face_operations
         WHERE state IN ('uploading','uncertain','cleanup_pending','orphan_watch') ORDER BY changed_ms DESC LIMIT 100`);
     }, false),
+    listLegacy: (page,pageSize) => tx(function* () {
+      const [count] = yield q('SELECT COUNT(*) AS n FROM legacy_face_references');
+      const total=Number(count.n), current=Math.min(page,Math.max(1,Math.ceil(total/pageSize)));
+      const rows=yield q(`SELECT id,employee_id,subject,image_id,displaced_ms,review_state,reviewed_ms
+        FROM legacy_face_references ORDER BY displaced_ms DESC,id DESC LIMIT ? OFFSET ?`,pageSize,(current-1)*pageSize);
+      return {page:current,pageSize,total,rows};
+    },false),
+    getLegacy: id=>tx(function* () {
+      return (yield q('SELECT * FROM legacy_face_references WHERE id=?',id))[0];
+    },false),
+    reviewLegacy: ({id,actor,observed})=>tx(function* () {
+      const [row]=yield q('SELECT * FROM legacy_face_references WHERE id=?',id);
+      if(!row)throw new AppError('NOT_FOUND','Referencia no encontrada.',404);
+      // Check both modern and legacy records and any active operation. A
+      // reference might still belong to an employee even if the former link moved.
+      const [linked]=yield q(`SELECT CASE WHEN EXISTS (SELECT 1 FROM empleados WHERE compreface_subject=? OR compreface_image_id=?)
+        OR EXISTS (SELECT 1 FROM users WHERE role='employee' AND (compreface_subject=? OR compreface_image_id=?))
+        OR EXISTS (SELECT 1 FROM face_operations WHERE state IN ('uploading','uncertain','orphan_watch','cleanup_pending') AND
+          (subject=? OR previous_subject=? OR previous_image_id=? OR new_image_id=? OR cleanup_image_id=?)) THEN 1 ELSE 0 END AS linked`,
+        row.subject,row.image_id,row.subject,row.image_id,row.subject,row.subject,row.image_id,row.image_id,row.image_id);
+      const state=Number(linked.linked)===1?'linked':observed;
+      const [updated]=yield q(`UPDATE legacy_face_references SET review_state=?,reviewed_by=?,reviewed_ms=? WHERE id=? RETURNING *`,state,actor,Date.now(),id);
+      yield audit(actor,'employee.legacy_face_reviewed',row.employee_id,{reviewId:id,outcome:state});
+      return updated;
+    }),
     reassign: ({ id, actor, subject, imageId }) => tx(function* () {
       const [previous] = yield employee(id);
       if (!previous) throw new AppError('NOT_FOUND','Empleado no encontrado.',404);
@@ -175,7 +229,15 @@ export function createFaceOperationStore(tx) {
       }
       const [updated] = yield q(`UPDATE empleados SET compreface_subject=?,compreface_image_id=?,
         updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=? RETURNING id`,subject,imageId,actor,id);
-      yield audit(actor,'employee.face_reassigned',id,{ verified: Boolean(imageId) });
+      const previousSubject=previous.compreface_subject||null,previousImage=previous.compreface_image_id||null;
+      const displaced=(previousSubject||previousImage) && (!same(previousSubject,subject)||previousImage&&!same(previousImage,imageId));
+      let reviewId;
+      if(displaced){
+        reviewId=randomUUID();
+        yield q(`INSERT INTO legacy_face_references(id,employee_id,displaced_by,subject,image_id,displaced_ms)
+          VALUES (?,?,?,?,?,?)`,reviewId,id,actor,previousSubject,previousImage,Date.now());
+      }
+      yield audit(actor,'employee.face_reassigned',id,{verified:Boolean(imageId),...(reviewId?{reviewId}:{})});
       return updated;
     })
   };

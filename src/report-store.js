@@ -1,4 +1,12 @@
 import { fillReportDays, prepareReport } from './report-period.js';
+import { AppError } from './http-errors.js';
+import { performance } from 'node:perf_hooks';
+
+export const MAX_EXPORT_ROWS = 20_000;
+export const MAX_EXPORT_BYTES = 16*1024*1024;
+export const MAX_EXPORT_MS = 30_000;
+export const exportTooLarge = () => new AppError('REPORT_EXPORT_TOO_LARGE','El CSV supera el límite. Elegí un período o empleado más específico.',413);
+export const checkExportDeadline = deadline => {if(performance.now()>deadline)throw new AppError('REPORT_EXPORT_TIMEOUT','La exportación tarda demasiado. Reducí el período.',503,{expose:true});};
 
 const utcIso = value => {
   if (value == null) return null;
@@ -14,7 +22,7 @@ const rowView = row => ({
   similarity:row.similarity, detectionProbability:row.detection_probability, method:row.method ?? null
 });
 
-export function createReportStore(run, engine) {
+export function createReportStore(run, engine, runExport = run) {
   const pg = engine === 'postgres';
   const time = pg ? 'c.checked_in_at' : 'CAST(ROUND((julianday(c.checked_in_at)-2440587.5)*86400000) AS INTEGER)';
   const employeeCreated = pg ? 'e.created_at' : 'CAST(ROUND((julianday(e.created_at)-2440587.5)*86400000) AS INTEGER)';
@@ -106,24 +114,29 @@ export function createReportStore(run, engine) {
         };
       });
     },
-    export(input, writePage, signal) {
+    export(input, writePage, signal, deadline = performance.now()+MAX_EXPORT_MS) {
       const f=prepareReport(input);
       const predicate=scope(f);
-      return run(function* () {
-        const [count] = yield stmt(`SELECT COUNT(*) AS n FROM check_ins c WHERE ${predicate.sql}`,...predicate.args);
+      return runExport(function* () {
+        signal?.throwIfAborted();checkExportDeadline(deadline);
+        // Stop counting once the maximum plus one is reached.
+        const [count] = yield stmt(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM check_ins c WHERE ${predicate.sql} LIMIT ?) bounded`,...predicate.args,MAX_EXPORT_ROWS+1);
         const expected = Number(count.n);
+        if(expected>MAX_EXPORT_ROWS)throw exportTooLarge();
         let cursor = null, written = 0;
         while (written < expected) {
-          signal?.throwIfAborted();
+          signal?.throwIfAborted();checkExportDeadline(deadline);
           const after = cursor ? ` AND (${time} < ? OR (${time} = ? AND c.id < ?))` : '';
           const rows = yield stmt(`SELECT ${projection} ${join} WHERE ${predicate.sql}${after}
             ORDER BY ${time} DESC,c.id DESC LIMIT 250`,...predicate.args,
             ...(cursor ? [cursor.cursor_time,cursor.cursor_time,cursor.id] : []));
           if (!rows.length) break;
-          writePage(rows.map(rowView));
+          // Adapter awaits each page write while maintaining its read snapshot.
+          yield { writePage, rows:rows.map(rowView) };
           written += rows.length;
           cursor = rows.at(-1);
         }
+        signal?.throwIfAborted();checkExportDeadline(deadline);
         if (written !== expected) throw new Error('REPORT_EXPORT_COUNT_MISMATCH');
         return {total:written,period:metadata(f)};
       });

@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {api,apiErrorMessage,isApiError} from '../api';
+import {LegacyFaceReferences} from './LegacyFaceReferences';
 import type {FaceDiagnostic,FaceOperation} from '../types';
 
 const pageSize = 20;
@@ -18,6 +19,7 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
   const diagnosticLoading=completed?.request!==requested || completed.revision!==revision;
   const pageError=diagnosticLoading ? '' : completed.error;
   const {page,diagnostics,operations,total}=loaded ?? {page:1,diagnostics:[],operations:[],total:0};
+  const [reviewRevision,setReviewRevision]=useState(0);
   const [diagnosticNotice,setDiagnosticNotice]=useState('');
   const [diagnosticImage,setDiagnosticImage]=useState('');
   const [diagnosticSubject,setDiagnosticSubject]=useState('');
@@ -51,6 +53,7 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
     try {
       await api.patch(`/api/admin/face-diagnostics/${diagnostic.employee.id}`, { subject: diagnosticSubject, imageId: diagnosticImage || null });
       loadPage(page);
+      setReviewRevision(value=>value+1);
       setDiagnosticNotice(diagnosticImage ? 'Vínculo verificado y guardado.' : 'Sujeto guardado sin imagen. El fichaje facial queda pendiente.');
     } catch (unknownError) {
       setDiagnosticNotice(handleError(unknownError));
@@ -76,7 +79,8 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
     try {
       const { data } = await api.post<{ operation: FaceOperation }>(`/api/admin/face-operations/${id}/${abandon ? 'abandon' : 'retry'}`);
       loadPage(page);
-      setDiagnosticNotice(data.operation.status === 'complete' ? 'Operación confirmada.'
+      setDiagnosticNotice(data.operation.errorCode === 'LEGACY_REFERENCE_REVIEW' ? 'Limpieza bloqueada: la referencia histórica requiere revisión supervisada.'
+        : data.operation.status === 'complete' ? 'Operación confirmada.'
         : data.operation.status === 'failed' ? 'El cambio no se aplicó: los datos locales ya cambiaron.'
         : data.operation.status === 'orphan_watch' ? 'El envío está descartado. Podés usar una nueva captura; queda pendiente la revisión de la referencia descartada.'
         : 'Sigue pendiente. No se volvió a enviar la foto.');
@@ -97,7 +101,7 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
               {diagnosticNotice && <p role="status">{diagnosticNotice}</p>}
               {operations.length > 0 && <ul aria-label="Operaciones faciales pendientes">{operations.map(operation => <li key={operation.id}>
                 {({enroll:'Alta',replace:'Reemplazo',remove:'Eliminación'})[operation.kind]} · {operation.employeeId ? `Empleado #${operation.employeeId} · ` : ''}
-                {operation.status === 'cleanup_pending' ? 'Limpieza pendiente' : operation.status === 'uploading' ? 'Procesando' : operation.status === 'orphan_watch' ? 'Descartada, sin confirmar ausencia en el motor' : 'Resultado pendiente de verificar'} · {operation.attempts} intento(s)
+                {operation.errorCode === 'LEGACY_REFERENCE_REVIEW' ? 'Limpieza bloqueada: referencia histórica' : operation.status === 'cleanup_pending' ? 'Limpieza pendiente' : operation.status === 'uploading' ? 'Procesando' : operation.status === 'orphan_watch' ? 'Descartada, sin confirmar ausencia en el motor' : 'Resultado pendiente de verificar'} · {operation.attempts} intento(s)
                 <button type="button" className="secondary-action" disabled={diagnosticLoading || diagnosticSaving} onClick={() => void retryOperation(operation.id)}>Reconciliar</button>
                 {operation.status === 'uncertain' && operation.errorCode === 'REMOTE_RESULT_UNCONFIRMED' &&
                   <button type="button" className="secondary-action" disabled={diagnosticLoading || diagnosticSaving} onClick={() => void retryOperation(operation.id, true)}>Descartar envío</button>}
@@ -126,6 +130,7 @@ export function FaceDiagnostics({onUnauthorized,revision}:{onUnauthorized:()=>vo
                 <button type="button" className="secondary-action" disabled={page*pageSize>=total || diagnosticLoading || diagnosticSaving}
                   onClick={()=>loadPage(page+1)}>Siguiente</button>
               </div>}
+              <LegacyFaceReferences onUnauthorized={onUnauthorized} revision={revision+reviewRevision} />
             </section>
   );
 }

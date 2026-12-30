@@ -463,6 +463,7 @@ export const attendanceReports = createReportStore(async work => {
     const job=work();
     let step=job.next();
     while (!step.done) {
+      if(step.value.writePage){await step.value.writePage(step.value.rows);step=job.next();continue;}
       let count=0;
       const sql=step.value.sql.replace(/\?/g,()=>'$'+(++count));
       step=job.next((await client.query(sql,step.value.args)).rows);
