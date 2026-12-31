@@ -37,8 +37,13 @@ let uploadResponseLost = false;
 let deleteUnavailable = false;
 let engineUnavailable = false;
 let engineHealthCalls = 0;
+let engineRequestCalls = 0;
+const telemetryFixtureToken='synthetic-myadmin-test-'+'x'.repeat(32);
+const readTelemetry=async()=>{const r=await fetch(baseUrl+'/internal/telemetry',{headers:{Authorization:'Bearer '+telemetryFixtureToken}});assert.equal(r.status,200);return r.json();};
 before(async () => {
   process.env.DATABASE_PATH = apiSqlite;
+  process.env.MYADMIN_TELEMETRY_READ_TOKEN=telemetryFixtureToken;
+  process.env.MYADMIN_TELEMETRY_WINDOW_SECONDS='60';
   if (process.env.CF_TEST_API_DATABASE_URL) process.env.DATABASE_URL = process.env.CF_TEST_API_DATABASE_URL;
   else delete process.env.DATABASE_URL;
   process.env.ADMIN_USERNAME = 'admin-test';
@@ -50,6 +55,7 @@ before(async () => {
   process.env.COMPREFACE_API_KEY_ENV = 'COMPRE_FACE_API_KEY';
   process.env.CLIENT_ORIGIN = [origin, customOrigin].join(',');
   engine = createServer((req, res) => {
+    engineRequestCalls++;
     const url = new URL(req.url, 'http://localhost');
     req.resume();
     res.setHeader('content-type', 'application/json');
@@ -426,6 +432,7 @@ test('pairing is single-use, capture decisions are private, and revocation block
   const capture = (image = fixture, key = randomUUID()) => fetch(`${baseUrl}/recognize-face`, {
     method: 'POST', headers: write(cookie, { 'Idempotency-Key': key }), body: JSON.stringify({ image })
   });
+  const telemetryBefore=await readTelemetry();
   assert.equal((await capture('no es una imagen')).status, 400);
   const oversized = await capture(' '.repeat(2_900_000));
   assert.equal(oversized.status, 413);
@@ -442,6 +449,13 @@ test('pairing is single-use, capture decisions are private, and revocation block
   assert.equal((await backend.listCheckIns({ employeeId: who.id })).total, 1);
   await backend.setEmployeeActive({ id: who.id, active: false });
   assert.equal((await capture()).status, 422);
+  const callsBeforeTelemetry=engineRequestCalls;
+  const telemetryAfter=await readTelemetry();
+  assert.equal(engineRequestCalls,callsBeforeTelemetry,'poll must not invoke the biometric provider');
+  assert.equal(telemetryAfter.metrics.recognition_successes-telemetryBefore.metrics.recognition_successes,2,'each accepted attempt, including idempotent retry, not unique check-ins');
+  assert.equal(telemetryAfter.metrics.recognition_failures-telemetryBefore.metrics.recognition_failures,1,'provider-attempt retry only, not invalid pictures');
+  assert.ok(telemetryAfter.metrics.recognition_latency_ms>=1);
+  for(const marker of ['Prueba Integración','TEST-FACE',faceSubject,'synthetic-link',decision.eventRef,terminal.pairingCode,captureKey]) assert(!JSON.stringify(telemetryAfter).includes(marker));
   assert.equal((await backend.listCheckIns({ employeeId: who.id })).total, 1);
   const listed = await fetch(`${baseUrl}/admin/kiosks`, { headers: { cookie: adminCookie } });
   assert.equal(JSON.stringify(await listed.json()).includes(terminal.pairingCode), false);
@@ -474,6 +488,10 @@ test('readiness excludes engine, full and engine health signal 503 independently
     assert.equal(degraded[0], 503);
     assert.equal(degraded[1].services.admin, 'ok');
     assert.equal(degraded[1].services.compreface, 'unavailable');
+    const requestsBefore=engineRequestCalls;
+    const observed=await readTelemetry();
+    assert.equal(engineRequestCalls,requestsBefore);
+    assert.equal(observed.dependencies.db,'up');assert.equal(observed.dependencies.recognition,'down');
     const backend = await import('../database-provider.js');
     const who = await backend.createEmployee({ displayName: 'Prueba Motor Caído', employeeCode: 'TEST-ENGINE-OFF',
       comprefaceSubject: 'pending_TEST_ENGINE_OFF', comprefaceImageId: null });
@@ -484,6 +502,7 @@ test('readiness excludes engine, full and engine health signal 503 independently
     assert.equal((await backend.listCheckIns({ employeeId: who.id })).items[0].method, 'manual');
   } finally { engineUnavailable = false; }
   assert.equal((await check('/api/health/recognition'))[0], 200);
+  assert.equal((await readTelemetry()).dependencies.recognition,'up');
 });
 
 test('missing admin configuration yields 503 despite healthy database and engine', async () => {
@@ -889,4 +908,11 @@ test('CSV snapshot yields between pages and rejects an over-budget report before
     const response=await fetch(baseUrl+'/api/admin/reports/daily.csv?period=range&from=2026-04-04&to=2026-04-04&employeeId='+staff.id,{headers:{cookie:adminCookie}});
     assert.equal(response.status,413);assert.equal((await response.json()).code,'REPORT_EXPORT_TOO_LARGE');
   }finally{if(pgURL)await db.end();else db.close();}
+});
+
+// Session authorization remains separate from the collector's scoped token.
+test('MyAdmin endpoint rejects admin session and query credentials',async()=>{
+  assert.equal((await fetch(baseUrl+'/internal/telemetry',{headers:{cookie:adminCookie}})).status,401);
+  assert.equal((await fetch(baseUrl+'/internal/telemetry?token='+telemetryFixtureToken)).status,404);
+  assert.equal((await fetch(baseUrl+'/internal/telemetry',{method:'POST',headers:{Authorization:'Bearer '+telemetryFixtureToken}})).status,404);
 });

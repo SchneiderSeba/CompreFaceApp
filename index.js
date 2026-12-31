@@ -1,4 +1,5 @@
 import { validAdjustmentReason } from './src/data-integrity.js';
+import { createMyAdminTelemetry } from './src/myadmin-telemetry.js';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -53,6 +54,7 @@ import {
 dotenv.config();
 
 const app = express();
+const telemetry = createMyAdminTelemetry();
 const PORT = process.env.PORT || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 const __filename = fileURLToPath(import.meta.url);
@@ -77,6 +79,10 @@ const cspDirectives = {
 const trustedHops = Number(process.env.TRUST_PROXY_HOPS ?? '0');
 if (Number.isInteger(trustedHops) && trustedHops >= 1 && trustedHops <= 3) app.set('trust proxy', trustedHops);
 app.disable('x-powered-by');
+// Dedicated read-only bearer endpoint is not a user/session route and is not measured itself.
+// Disabled or invalid configuration returns 404 before SPA or cookie/CSRF handling.
+app.all('/internal/telemetry', telemetry.handler);
+app.use(telemetry.middleware);
 app.use(requestContext);
 app.use(helmet({ contentSecurityPolicy: { directives: cspDirectives } }));
 app.use(cors({
@@ -388,6 +394,8 @@ app.post(['/recognize', '/recognize-face'], quota(ipCaptures, requestKey), requi
     const deadline = setTimeout(() => abort.abort(), 12_000);
     const disconnect = () => { if (!res.writableEnded) abort.abort(); };
     res.once('close', disconnect);
+    let timings;
+    let recognitionOutcome;
     try {
       const idempotencyKey = req.get('Idempotency-Key');
       if (!/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey ?? '')) {
@@ -395,21 +403,24 @@ app.post(['/recognize', '/recognize-face'], quota(ipCaptures, requestKey), requi
       }
       const decoding=performance.now();
       const image=await validateImage(req.body?.image);
-      const timings={image:performance.now()-decoding};
+      timings={image:performance.now()-decoding};
       const decision=await decideAttendance({
         image,kioskId:req.kiosk.id,sessionDigest:req.kiosk.sessionDigest,
         idempotencyKey,signal:abort.signal,timings
       });
+      recognitionOutcome=decision.status==='accepted';
       if (!res.destroyed) {
         res.set('Server-Timing',Object.entries(timings).map(([stage,ms])=>stage+';dur='+ms.toFixed(1)).join(', '));
         res.status(decision.status==='accepted' ? 200 : 422).json(decision);
       }
     } catch (error) {
+      if (recognitionOutcome===undefined) recognitionOutcome=false;
       const status = error instanceof AppError ? error.status : 503;
       const code = status < 500 && error instanceof AppError ? error.code : 'RECOGNITION_UNAVAILABLE';
       if (status >= 500) logRequestFailure(req, code);
       if (!res.destroyed) res.status(status).json({ status: 'retry', code });
     } finally {
+      telemetry.recognitionAttempt(recognitionOutcome, timings?.recognition);
       clearTimeout(deadline);
       res.off('close', disconnect);
       release();
@@ -421,8 +432,10 @@ app.post(['/recognize', '/recognize-face'], quota(ipCaptures, requestKey), requi
 async function databaseHealth(req) {
   try {
     await checkDatabaseConnection();
+    telemetry.dependency('db','up');
     return databaseDriver;
   } catch {
+    telemetry.dependency('db','down');
     logRequestFailure(req, 'DATABASE_HEALTH_FAILED');
     return 'unavailable';
   }
@@ -431,8 +444,10 @@ async function databaseHealth(req) {
 async function recognitionHealth(req) {
   try {
     await checkRecognitionService();
+    telemetry.dependency('recognition','up');
     return 'ok';
   } catch {
+    telemetry.dependency('recognition', recognitionConfiguration.configured?'down':'unknown');
     logRequestFailure(req, 'RECOGNITION_HEALTH_FAILED');
     return recognitionConfiguration.configured ? 'unavailable' : 'not_configured';
   }
@@ -480,7 +495,7 @@ app.get('/api/health/recognition', async (req, res) => {
 if (shouldServeClient) {
   app.use(express.static(clientDistPath));
   app.get('/{*splat}', (req, res, next) => {
-    const isApiRoute = /^\/(api|capture|recognize|recognize-face|csrf-token|kiosk|admin\/kiosks|admin\/checkins)(\/|$)/.test(req.path);
+    const isApiRoute = /^\/(api|internal|capture|recognize|recognize-face|csrf-token|kiosk|admin\/kiosks|admin\/checkins)(\/|$)/.test(req.path);
     if (isApiRoute) {
       return next();
     }
