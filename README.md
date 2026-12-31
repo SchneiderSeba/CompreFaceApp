@@ -775,3 +775,7 @@ El login ejecuta una derivación scrypt también si el usuario no existe o su ha
 ### Límites del CSV de asistencia
 
 Las exportaciones conservan una instantánea coherente y usan escritura asíncrona a un archivo temporal privado y desvinculado; no se devuelve un CSV parcial exitoso si se supera el presupuesto. Límite: 20.000 filas, 16 MiB de CSV, 30 segundos de preparación (comprobados entre consultas/escrituras), dos exportaciones simultáneas. PostgreSQL mantiene una instantánea repeatable read y timeout por consulta; SQLite de archivo abre una conexión separada de solo lectura (WAL) para no retener la transacción de escritura compartida. SQLite en memoria (desarrollo/pruebas) materializa una instantánea acotada antes de escribir. Si se supera el límite, reducir el rango de fechas o filtrar por empleado; no se cambia el histórico ni se ocultan filas de un CSV exitoso. No se guarda ningún archivo de exportación con nombre al finalizar.
+
+## Monitoreo operativo opcional (MyAdmin Cloud)
+
+El backend puede exponer un endpoint de lectura independiente y autenticado para que MyAdmin Cloud consulte métricas agregadas y tiempos de respuesta sin datos biométricos ni personales. Deshabilitado por defecto; no publica el motor ni ejecuta consultas extra. Ver [configuración, seguridad y contrato](src/MYADMIN_TELEMETRY.md).
