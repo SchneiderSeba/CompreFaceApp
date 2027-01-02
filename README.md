@@ -217,7 +217,7 @@ La clave del motor permanece en el backend. El servicio y su base deben quedar e
 - **PATCH `/api/employees/:id/status`** - Desactiva o reactiva un empleado sin borrar su historial.
 - **POST `/api/employees/:id/face`** / **DELETE `/api/employees/:id/face`** - Reemplaza o elimina su rostro en CompreFace.
 - **POST `/api/admin/employees/import`** - Importa únicamente CSV UTF-8 (coma o punto y coma, columnas nombre y legajo, hasta 256 KiB y 1.000 filas). Devuelve creados, omitidos y errores por fila. Excel debe exportarse a CSV.
-- **GET `/api/admin/audit-log`** - Consulta auditoría de altas, ediciones, bajas, reactivaciones y cambios faciales.
+- **GET `/api/admin/audit-log`** - Consulta auditoría de altas, ediciones, bajas, reactivaciones y cambios faciales. La navegación por cursor (50 registros, orden descendente por fecha e ID) excluye IDs asignados después de abrir la consulta. Sin cursor inicia un historial actualizado; usar `currentCursor` para volver a la misma página y `nextCursor` para avanzar (`null` al final). El cursor se vincula al filtro `employeeId` y no se combina con el parámetro legado `page`. No es una transacción MVCC sostenida; las transacciones ya iniciadas pero aún no confirmadas pueden requerir una actualización para verse.
 - **POST `/api/auth/refresh`** - Renueva una sesión administrativa activa.
 - **GET `/api/admin/face-diagnostics`** - Muestra subjects, image IDs y estado de sincronización.
 - **PATCH `/api/admin/face-diagnostics/:id`** - Reasigna un subject legacy a un empleado.

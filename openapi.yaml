@@ -300,9 +300,12 @@ paths:
       security: [{ cookieAuth: [] }]
       parameters:
         - { name: employeeId, in: query, schema: { type: integer, minimum: 1 } }
-        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 10000, default: 1 } }
+        - { name: cursor, in: query, description: Cursor opaco de la respuesta anterior; omitir para iniciar/actualizar el historial, schema: { type: string, maxLength: 64 } }
+        - { name: page, in: query, description: Compatibilidad antigua por desplazamiento; no combinar con cursor, schema: { type: integer, minimum: 1, maximum: 10000 } }
       responses:
-        '200': { description: Página de hasta 50 cambios, sin caché }
+        '200':
+          description: Hasta 50 cambios sin caché; el modo cursor incluye currentCursor y nextCursor (null al final)
+        '400': { description: Cursor inválido o combinación inválida de parámetros }
         '401': { description: No autenticado }
   /api/admin/reports/daily.csv:
     get:

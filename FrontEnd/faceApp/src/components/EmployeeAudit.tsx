@@ -19,25 +19,53 @@ const actions: Record<string,string> = {
   'employee.manual_check_in':'Marcación manual', 'employee.check_in_voided':'Marcación anulada'
 };
 export function EmployeeAudit({ employeeId, timeZone, onUnauthorized }: {employeeId:number;timeZone:string|null;onUnauthorized:()=>void}) {
-  const [page,setPage] = useState(1);
-  const [items,setItems] = useState<Entry[]>([]);
+  const [cursor,setCursor] = useState<string|null>(null);
+  const [previousCursors,setPreviousCursors] = useState<string[]>([]);
+  const [result,setResult] = useState<{ audit:Entry[]; currentCursor:string; nextCursor:string|null } | null>(null);
   const [status,setStatus] = useState<'loading'|'ready'|'error'>('loading');
   const [reload,setReload] = useState(0);
   useEffect(()=>{
     const request=new AbortController();
-    void api.get<{audit:Entry[]}>('/api/admin/audit-log',{params:{employeeId,page},signal:request.signal})
+    void api.get<{audit:Entry[]; currentCursor:string; nextCursor:string|null}>('/api/admin/audit-log',{
+      params:{employeeId,...(cursor===null ? {} : {cursor})},signal:request.signal
+    })
       .then(({data})=>{
-        if (!request.signal.aborted) { setItems(data.audit);setStatus('ready'); }
+        if (!request.signal.aborted) { setResult(data);setStatus('ready'); }
       }).catch((error:unknown)=>{
         if (request.signal.aborted) return;
         if (isApiError(error) && error.response?.status===401) onUnauthorized();
         setStatus('error');
       });
     return ()=>request.abort();
-  },[employeeId,page,reload,onUnauthorized]);
+  },[employeeId,cursor,reload,onUnauthorized]);
+
+  // Save the server's anchored first-page cursor as well, so going back does
+  // not restart the history and mix new events into an ongoing traversal.
+  const next=()=>{
+    if (!result?.nextCursor) return;
+    setPreviousCursors(values=>[...values,result.currentCursor]);
+    setStatus('loading');
+    setCursor(result.nextCursor);
+  };
+  const previous=()=>{
+    const last=previousCursors.at(-1);
+    if (!last) return;
+    setPreviousCursors(values=>values.slice(0,-1));
+    setStatus('loading');
+    setCursor(last);
+  };
+  const refresh=()=>{
+    setPreviousCursors([]);
+    setStatus('loading');
+    setCursor(null);
+    setReload(value=>value+1);
+  };
+  const items=result?.audit ?? [];
 
   return <section className="employee-audit" aria-label="Historial de cambios">
     <h3>Historial de cambios</h3>
+    <p className="report-note">Actualiza el historial para ver cambios nuevos.</p>
+    <button type="button" className="secondary-action" disabled={status==='loading'} onClick={refresh}>Actualizar historial</button>
     {status==='loading' && <p role="status">Cargando auditoría…</p>}
     {status==='error' && <p role="alert">No se pudo cargar el historial. <button type="button" className="secondary-action" onClick={()=>{setStatus('loading');setReload(x=>x+1);}}>Reintentar</button></p>}
     {status==='ready' && <>
@@ -51,10 +79,10 @@ export function EmployeeAudit({ employeeId, timeZone, onUnauthorized }: {employe
           {!!item.details.fields?.length && <small>Campos modificados: {item.details.fields.join(', ')}</small>}
         </li>)}
       </ol>}
-      {(page>1 || items.length===50) && <div className="modal-actions">
-        <button type="button" disabled={page===1} onClick={()=>{setStatus('loading');setPage(page-1);}}>Anteriores</button>
-        <span>Página {page}</span>
-        <button type="button" disabled={items.length<50} onClick={()=>{setStatus('loading');setPage(page+1);}}>Siguientes</button>
+      {(previousCursors.length>0 || result?.nextCursor) && <div className="modal-actions">
+        <button type="button" disabled={previousCursors.length===0} onClick={previous}>Anteriores</button>
+        <span>Página {previousCursors.length+1}</span>
+        <button type="button" disabled={!result?.nextCursor} onClick={next}>Siguientes</button>
       </div>}
     </>}
   </section>;

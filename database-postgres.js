@@ -1,3 +1,4 @@
+import { readAuditPage } from './src/audit-pagination.js';
 import { hashPassword, verifyPassword } from './src/admin-password.js';
 import { migratePostgres } from './src/postgres-migrations.js';
 import 'dotenv/config';
@@ -296,6 +297,10 @@ export async function setEmployeeActive({ id, active, actorUserId = null }) {
     return changed.rowCount || (await client.query('SELECT 1 FROM empleados WHERE id=$1',[id])).rowCount;
   });
   return found ? getEmployeeById(id) : null;
+}
+
+export function listAuditLogPage(options) {
+  return readAuditPage(async (sql, params) => (await database.query(sql, params)).rows, options, serializedDate);
 }
 
 export async function listAuditLog({ entityId, page = 1, pageSize = 50 } = {}) {

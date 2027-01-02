@@ -1,3 +1,4 @@
+import { readAuditPage } from './src/audit-pagination.js';
 import { hashPassword, verifyPassword } from './src/admin-password.js';
 import { migrateSqlite } from './src/sqlite-migrations.js';
 import { assertAttendanceScores, attendanceRuleVersion, auditView } from './src/data-integrity.js';
@@ -255,6 +256,11 @@ export function setEmployeeActive({ id, active, actorUserId = null }) {
     return updated.changes || database.prepare('SELECT 1 FROM empleados WHERE id=?').get(id);
   });
   return found ? getEmployeeById(id) : null;
+}
+
+export function listAuditLogPage(options) {
+  return readAuditPage((sql, params) => database.prepare(sql).all(...(params.length
+    ? [Object.fromEntries(params.map((value, i) => ['$' + (i + 1), value]))] : [])), options);
 }
 
 export function listAuditLog({ entityId, page=1,pageSize=50 } = {}) {
