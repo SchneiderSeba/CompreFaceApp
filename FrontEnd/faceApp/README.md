@@ -172,3 +172,6 @@ En pull requests y pushes a main, el job Frontend / Chromium de GitHub Actions i
 
 ## Diagnóstico facial: referencias históricas
 El inventario se abre bajo Diagnóstico y permite revisar referencias desplazadas con metadatos, sin cargar imágenes ni eliminar vínculos. La acción registra el resultado en el backend y conserva la lista paginada.
+
+## Navegación del historial de empleados
+La ficha usa cursores de auditoría con límite de 50: Siguientes y Anteriores conservan la misma cota de IDs y el orden fecha/ID, incluso si se registran nuevos cambios durante la consulta. Actualizar historial vuelve al inicio y obtiene la cota más reciente. Un error puede reintentarse sin perder la página; la actualización permite iniciar otra consulta.

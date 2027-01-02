@@ -29,3 +29,6 @@ La prueba HTTP de presupuesto CSV genera filas sintéticas para exigir respuesta
 
 ## Telemetría MyAdmin Cloud
 `node --test tests/myadmin-telemetry.test.js tests/api.test.js`: prueba HTTP real de opt-in, token dedicado (sesión admin no válida), sin caché ni parámetros/secretos, límites y caducidad de histogramas, contadores acumulados, observaciones de salud e intentos de reconocimiento sobre el proveedor sintético; verifica que leer telemetría no llama al motor ni expone identidad/biometría. Las pruebas usan servicios locales y bases desechables.
+
+## Historial de auditoría por cursor
+La prueba HTTP de `tests/api.test.js` comprueba el historial de 100 registros preexistentes y 60 insertados entre páginas, empates y precisión submilisegundo, navegación hacia atrás, actualización, permisos y cursores inválidos en ambos motores. Chromium comprueba la navegación y el reintento de error desde la ficha de empleados.

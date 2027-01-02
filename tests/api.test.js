@@ -910,6 +910,70 @@ test('CSV snapshot yields between pages and rejects an over-budget report before
   }finally{if(pgURL)await db.end();else db.close();}
 });
 
+test('audit cursor preserves the ordered history across more than 50 concurrent inserts', async () => {
+  const provider = await import('../database-provider.js');
+  const person = await provider.createEmployee({employeeCode:'AUDIT-CURSOR',displayName:'Synthetic audit cursor'});
+  const other = await provider.createEmployee({employeeCode:'AUDIT-OTHER',displayName:'Synthetic separate employee'});
+  const pgURL = process.env.CF_TEST_API_DATABASE_URL;
+  const db = pgURL ? new (await import('pg')).default.Pool({connectionString:pgURL}) : new DatabaseSync(apiSqlite);
+  const query = async (sql, params) => pgURL ? (await db.query(sql, params)).rows
+    : db.prepare(sql).all(Object.fromEntries(params.map((value,i)=>['$'+(i+1),value])));
+  const insert = async (n, date) => {
+    for(let i=0;i<n;i++) await query(
+      "INSERT INTO audit_log(action,entity_type,entity_id,details,created_at) VALUES ('employee.updated','employee',$1,'{}',$2) RETURNING id",
+      [person.id,date]);
+  };
+  const expected = async () => (await query("SELECT id FROM audit_log WHERE entity_type='employee' AND entity_id=$1 ORDER BY created_at DESC,id DESC",[person.id])).map(row=>Number(row.id));
+  const read = async (cursor, employeeId=person.id) => {
+    const params = new URLSearchParams({employeeId:String(employeeId)});
+    if(cursor!==undefined) params.set('cursor',cursor);
+    return fetch(baseUrl+'/api/admin/audit-log?'+params,{headers:{cookie:adminCookie}});
+  };
+  try {
+    // All timestamps are tied within one millisecond, with a microsecond
+    // distinction in PostgreSQL. There are exactly 100 initial events.
+    await insert(49,'2026-01-01T10:00:00.000002Z');
+    await insert(50,'2026-01-01T10:00:00.000001Z');
+    const original = await expected();
+    assert.equal(original.length,100);
+    const firstResponse = await read();
+    assert.equal(firstResponse.status,200);
+    assert.equal(firstResponse.headers.get('cache-control'),'private, no-store');
+    const first = await firstResponse.json();
+    assert.equal(first.audit.length,50);
+    assert.deepEqual(first.audit.map(row=>row.id), original.slice(0,50));
+    assert.equal(typeof first.nextCursor,'string');
+
+    // Competing writes both ahead of and behind the current tuple; the ID
+    // fence keeps them out of the ongoing traversal, not just its first page.
+    await insert(55,'2030-01-01T10:00:00.000Z');
+    await insert(5,'2025-01-01T10:00:00.000Z');
+    const secondResponse = await read(first.nextCursor);
+    assert.equal(secondResponse.status,200);
+    const second = await secondResponse.json();
+    assert.deepEqual(second.audit.map(row=>row.id),original.slice(50));
+    assert.equal(second.audit.length,50);
+    assert.equal(second.nextCursor,null);
+    assert.equal(new Set([...first.audit,...second.audit].map(row=>row.id)).size,100);
+
+    const previous = await (await read(first.currentCursor)).json();
+    assert.deepEqual(previous.audit.map(row=>row.id),first.audit.map(row=>row.id));
+    const refreshed = await (await read()).json();
+    assert.deepEqual(refreshed.audit.map(row=>row.id),(await expected()).slice(0,50));
+    assert.notEqual(refreshed.currentCursor,first.currentCursor);
+    for(const invalid of ['','not-a-cursor','v1.1.999999999999999999999.0']){
+      assert.equal((await read(invalid)).status,400);
+    }
+    assert.equal((await read(first.nextCursor,other.id)).status,400);
+    const url = baseUrl+'/api/admin/audit-log?employeeId='+person.id+'&page=1&cursor='+encodeURIComponent(first.currentCursor);
+    assert.equal((await fetch(url,{headers:{cookie:adminCookie}})).status,400);
+    assert.equal((await fetch(baseUrl+'/api/admin/audit-log?cursor='+encodeURIComponent(first.currentCursor))).status,401);
+    const legacy = await fetch(baseUrl+'/api/admin/audit-log?employeeId='+person.id+'&page=2',{headers:{cookie:adminCookie}});
+    assert.equal(legacy.status,200);
+    assert.equal((await legacy.json()).page,2);
+  } finally { if(pgURL) await db.end(); else db.close(); }
+});
+
 // Session authorization remains separate from the collector's scoped token.
 test('MyAdmin endpoint rejects admin session and query credentials',async()=>{
   assert.equal((await fetch(baseUrl+'/internal/telemetry',{headers:{cookie:adminCookie}})).status,401);

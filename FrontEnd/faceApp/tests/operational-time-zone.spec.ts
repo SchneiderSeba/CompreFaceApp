@@ -20,7 +20,7 @@ test('reportes, directorio, ficha, auditoría y terminal usan la zona de sede pe
   await page.route('**/api/employees/21',route=>route.fulfill({json:{employee}}));
   await page.route('**/api/admin/audit-log?**',route=>route.fulfill({json:{audit:[{
     id:1,action:'employee.check_in_voided',createdAt:second,actor:{id:1,displayName:'Admin de prueba'},details:{eventId:11,checkedInAt:first}
-  }]}}));
+  }],currentCursor:'v1.21.1.0',nextCursor:null}}));
   await page.route('**/api/admin/reports?**',route=>route.fulfill({json:{
     employeeActivity:[{employeeId:21,displayName:employee.displayName,employeeCode:employee.employeeCode,count:2,lastCheckInAt:second}],
     report:{firstEntries:1,lateCheckIns:0,withCheckIn:1,withoutCheckIn:0,eligibleEmployees:1,checkIns:2,workdayStart:'09:00',

@@ -21,6 +21,7 @@ export const createEmployeeWithIdempotency = (...args) => Promise.resolve(databa
 export const listEmployees = (...args) => Promise.resolve(database.listEmployees(...args));
 export const listEmployeesPage = (...args) => Promise.resolve(database.listEmployeesPage(...args));
 export const setEmployeeActive = (...args) => Promise.resolve(database.setEmployeeActive(...args));
+export const listAuditLogPage = (...args) => Promise.resolve(database.listAuditLogPage(...args));
 export const listAuditLog = (...args) => Promise.resolve(database.listAuditLog(...args));
 export const getEmployeeBySubject = (...args) => Promise.resolve(database.getEmployeeBySubject(...args));
 export const getFaceDiagnostics = (...args) => Promise.resolve(database.getFaceDiagnostics(...args));

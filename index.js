@@ -29,7 +29,7 @@ import {
   listEmployees,
   listEmployeesPage,
   listCheckIns,
-  listAuditLog,
+  listAuditLog, listAuditLogPage,
   voidCheckIn,
   setEmployeeActive,
   updateEmployee,
@@ -244,7 +244,14 @@ app.get('/api/employees/:id', requireAdmin, async (req,res) => {
 
 app.get('/api/admin/audit-log', requireAdmin, async (req, res) => {
   const entityId = req.query.employeeId === undefined ? undefined : parsePositiveId(req.query.employeeId,'El empleado');
-  const page = req.query.page === undefined ? 1 : parsePositiveId(req.query.page,'La página');
+  // Keep the explicit page parameter available for existing API clients; the
+  // employee-history UI uses the stable cursor traversal exclusively.
+  if (req.query.page === undefined) {
+    const result = await listAuditLogPage({entityId,cursor:req.query.cursor});
+    return res.set('Cache-Control','private, no-store').json({...result,...(req.query.cursor===undefined ? {page:1} : {})});
+  }
+  if (req.query.cursor !== undefined) throw new AppError('INVALID_CURSOR','No se puede combinar página y cursor.',400);
+  const page = parsePositiveId(req.query.page,'La página');
   if (page > 10000) throw new AppError('INVALID_PAGE','La página está fuera del rango permitido.',400);
   const audit = await listAuditLog({entityId,page});
   res.set('Cache-Control','private, no-store').json({audit,page,pageSize:50});
